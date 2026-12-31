@@ -45,26 +45,29 @@ def same_work(first, second):
 
 def reference_rows(candidate, evidence, books):
     included = {eid for unit in candidate["units"] for eid in unit["evidence_ids"]}
+    included.update(eid for note in candidate.get('notes', ()) for eid in note.get('evidence_ids', ()))
     groups = {}
     for row in evidence.values():
         if row["id"] in included:
-            groups.setdefault((row["source"], report_work(row)), []).append(row["id"])
+            released = document.release_date(row.get("publication_date"), row["id"])
+            groups.setdefault((row["source"], report_work(row), released), []).append(row["id"])
     # Titled sections of a standalone report are the uploaded work itself, not separate entries, unless
     # they are releases whose dates disagree (October and November editions under a year-only upload).
-    for source in dict.fromkeys(source for source, _ in groups):
-        matching = [work for origin, work in groups if origin == source and work
+    for source in dict.fromkeys(source for source, _, _ in groups):
+        matching = [(work, released) for origin, work, released in groups if origin == source and work
                     and same_work(work, upload_work(books[source]))]
-        if matching and all(same_work(first, second) for first in matching for second in matching):
-            for work in matching:
-                groups.setdefault((source, None), []).extend(groups.pop((source, work)))
+        if matching and all(same_work(first[0], second[0]) for first in matching for second in matching):
+            for work, released in matching:
+                groups.setdefault((source, None, released), []).extend(groups.pop((source, work, released)))
     references = []
     embedded = {}  # one entry per identical embedded report, whichever uploads quote it
-    for (source, work), ids in groups.items():
+    for (source, work, released), ids in groups.items():
         book = books[source]
         fields = book["fields"]
         value = {key: field["value"] for key, field in fields.items()}
         origins = list(dict.fromkeys(field["source"] for field in fields.values()))
         _, _, date = upload_work(book)
+        date = released or date
         label = evidence[ids[0]].get("report_label") or Path(source).name
         if work:
             # A report inside a compilation is its own work, identified from the source text itself.

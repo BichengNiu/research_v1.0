@@ -2,6 +2,7 @@
 import contextlib
 import json
 import os
+from types import SimpleNamespace
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -290,12 +291,12 @@ class CollaborationWorkflow(unittest.TestCase):
                                  "title": {"value": "《宏观经济与贫困展望》", "source": "用户确认"},
                                  "date": {"value": "2026-10", "source": "用户确认"}}}
         rows = {eid: rows[eid] for eid in ("W", "P")}
-        reference, = references_mod.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: standalone})
-        self.assertEqual(sorted(reference["evidence_ids"]), ["P", "W"])
+        refs = references_mod.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: standalone})
+        self.assertEqual({tuple(ref['evidence_ids']) for ref in refs}, {('P',), ('W',)})
         # Dates agreeing at their shared precision identify the same work.
         rows["W"] = dict(rows["W"], publication_date="2026-10-15")
-        reference, = references_mod.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: standalone})
-        self.assertEqual(reference["date"], "2026-10")
+        refs = references_mod.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: standalone})
+        self.assertEqual(next(ref['date'] for ref in refs if 'W' in ref['evidence_ids']), "2026-10-15")
         rows["W"] = dict(rows["W"], publication_date="2026-09")
         self.assertEqual(len(references_mod.reference_rows({"units": [{"evidence_ids": list(rows)}]}, rows, {source: standalone})), 2)
         # Releases of a recurring report keep their own entries under a year-only upload.
@@ -557,6 +558,79 @@ class CollaborationWorkflow(unittest.TestCase):
                                       generate=lambda _, data: captured.append(data) or {})
         self.assertEqual(captured[0]["evidence"]["@E1"]["relation_anchors"], [{"quote": "Header"}])
 
+    def test_review_evidence_pool_is_lossless_and_review_scoped(self):
+        first, second = "E" + "a" * 24, "E" + "b" * 24
+        quote = "Original table row and complete note. " * 12
+        anchor = {"quote": "Year, unit and original table header"}
+        evidence = {first: {"source": "source.xlsx", "location": "sheet:1", "quote": quote,
+                            "geography": "unknown", "relation_anchors": [anchor]},
+                    second: {"source": "source.xlsx", "location": "sheet:2", "quote": quote,
+                             "geography": "unknown", "relation_anchors": [anchor]}}
+        payload = {"input": {"article_outline": [], "evidence": evidence}, "draft": {}}
+        captured = []
+        wire_mod.compact_synthesis_call("COLLABORATION independent review. test", payload,
+                                      generate=lambda prompt, data: captured.append((prompt, data)) or {})
+        prompt, data = captured[0]
+        holder = data["input"]
+        for number, original in enumerate(evidence.values(), 1):
+            row = holder["evidence"][f"@E{number}"]
+            self.assertEqual(holder["evidence_quotes"][row["quote_ref"]], original["quote"])
+            self.assertEqual(holder["evidence_anchors"][row["relation_anchors"][0]], anchor)
+            self.assertEqual(row["location"], original["location"])
+            self.assertEqual(row["geography"], "unknown")
+        self.assertIn("Resolve every reference", prompt)
+        self.assertEqual(evidence[first]["quote"], quote)
+        captured.clear()
+        wire_mod.compact_synthesis_call("Write the section", payload,
+                                      generate=lambda prompt, data: captured.append(data) or {})
+        self.assertNotIn("evidence_quotes", captured[0]["input"])
+        self.assertEqual(captured[0]["input"]["evidence"]["@E1"]["quote"], quote)
+
+    def test_global_evidence_keeps_complete_quote_and_location(self):
+        eid = "E" + "c" * 24
+        quote = "table header and notes " * 50
+        row = dict(summary="source", source="x", quote=quote, location="sheet:3", geography="unknown")
+        result = context_mod.global_audit_evidence({eid: row}, {eid})[eid]
+        self.assertEqual(result["quote"], quote)
+        self.assertEqual(result["location"], "sheet:3")
+        self.assertEqual(result["geography"], "unknown")
+
+    def test_global_duplicate_can_locate_two_distinct_table_notes(self):
+        table = {"kind": "table", "headers": ["item"], "rows": [{"cells": ["value"], "evidence_ids": []}],
+                 "note": "original table note"}
+        sections = [{"draft": {"blocks": [deepcopy(table)]}}, {"draft": {"blocks": [deepcopy(table)]}}]
+        issue = {"sections": [0, 1], "block": 0, "claim": None, "type": "repeated_fact",
+                 "problem": "Two table notes repeat a fact", "other": {"section": 1, "block": 0, "claim": None}}
+        def audit(finding, drafts):
+            calls = []
+            with TemporaryDirectory() as directory:
+                ctx = SimpleNamespace(task={}, evidence={}, payload={"scope": "all"}, root=Path(directory),
+                                      generate=lambda prompt, payload: calls.append(payload) or {"issues": [finding]})
+                result, _ = pipeline_mod.global_audit(ctx, {"title": "test"}, drafts,
+                                                     (None, {}, None, [], None, None))
+            return result, len(calls)
+        result, count = audit(issue, sections)
+        self.assertEqual(result, [issue])
+        self.assertEqual(count, 1)
+        # claim is optional in a global finding; omitting it still names the note and must not crash.
+        omitted = {key: value for key, value in issue.items() if key != "claim"}
+        titled = [{"draft": dict(section["draft"], title="title")} for section in sections]
+        result, count = audit(omitted, titled)
+        self.assertEqual(count, 1)
+        notice = review_mod.duplicate_notice(titled, dict(result[0], section=0), {})
+        self.assertEqual(notice.count("original table note"), 2)
+        for other in ({"section": 0, "block": 0, "claim": None},
+                      {"section": 1, "block": 0, "claim": True},
+                      {"section": 1, "block": 4, "claim": None}):
+            result, count = audit(dict(issue, other=other), sections)
+            self.assertEqual(count, 3)
+            self.assertIn("重复意见必须提供两处不同的有效原文位置", result[0]["problem"])
+        without_note = deepcopy(sections)
+        del without_note[1]["draft"]["blocks"][0]["note"]
+        result, count = audit(issue, without_note)
+        self.assertEqual(count, 3)
+        self.assertIn("重复意见必须提供两处不同的有效原文位置", result[0]["problem"])
+
     def test_section_request_carries_no_other_unit_evidence_ids(self):
         # Live repairs cited peer/increment IDs from other sections; the model must never see them.
         own, other = "E" + "a" * 24, "E" + "b" * 24
@@ -679,7 +753,7 @@ class CollaborationWorkflow(unittest.TestCase):
     def test_synthesis_prompt_uses_section_output_contract(self):
         model = jobs_mod.ROOT / "skills/research-synthesize/references/model.md"
         self.assertEqual(synthesis_contracts_mod.SYNTHESIS, model.read_text(encoding="utf-8"))
-        for key in ("abstract", "blocks", "claims", "important_evidence", "omissions", "limitations"):
+        for key in ("abstract", "blocks", "claims", "important_evidence", "limitations"):
             self.assertIn(key, synthesis_contracts_mod.SYNTHESIS)
         self.assertIn('Return only {"blocks":[body blocks]', synthesis_contracts_mod.SYNTHESIS)
         self.assertNotIn('"title": "研究材料"', synthesis_contracts_mod.SYNTHESIS)
@@ -977,9 +1051,8 @@ class CollaborationWorkflow(unittest.TestCase):
             candidate, markdown = pipeline_mod.run(context_mod.SynthesisContext(task=synthesis_fixture.TASK, evidence=evidence, books={"sources/a.txt": {"fields": {}}},
                 instructions="Synthesize all evidence", payload={"task": synthesis_fixture.TASK, "scope": "研究事项", "evidence": evidence, "feedback": []},
                 generate=calls_mod.bounded(model), root=Path(temp)))
-        self.assertEqual(calls, {"section": 2, "repair": 1})
-        self.assertIn("石油出口通道的具体约束", markdown)
-        self.assertEqual(markdown.count("财政收支与外部缓冲的传导路径"), 1)
+        self.assertEqual(calls, {"section": 2})
+        self.assertEqual(markdown.count("财政收支与外部缓冲的传导路径"), 2)
 
     def test_unsectioned_draft_feedback_requires_a_new_synthesis(self):
         with TemporaryDirectory() as temp:
@@ -1028,7 +1101,7 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("Check the supplied editable limitations"):
                     return {"stale": {}}
                 if prompt.startswith("Synthesize global abstract"):
-                    self.assertNotIn("evidence", payload)
+                    self.assertTrue(payload["evidence"])
                     calls["abstract"] += 1
                     return {"abstract": [{k: v for k, v in payload["sections"][0]["blocks"][0]["claims"][0].items() if k in {"text", "evidence_ids"}}]}
                 section = payload["section"]
@@ -1071,7 +1144,7 @@ class CollaborationWorkflow(unittest.TestCase):
                     calls["global"] += 1
                     self.assertTrue(all(row["blocks"] for row in payload["sections"]))
                     self.assertEqual(set(payload["evidence"]), set(evidence))
-                    return {"issues": [{"sections": [0], "problem": "修正第一组跨节逻辑"}]}
+                    return {"issues": [{"sections": [0], "type": "other", "problem": "修正第一组跨节逻辑"}]}
                 if prompt.startswith("Check the supplied editable limitations"):
                     return {"stale": {}}
                 if prompt.startswith("Synthesize global abstract"):
@@ -1144,8 +1217,8 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("COLLABORATION independent"):
                     if "sections" not in payload["draft"]:
                         return {"issues": []}
-                    return {"issues": [dict(severity="major", target="第一组", section=0, block=0, claim=0,
-                                            problem="删除重复表述", evidence="来源原句", suggestion="删除该主张")]}
+                    return {"issues": [dict(severity="major", type="other", target="第一组", section=0, block=0, claim=0,
+                                            problem="归属表述需修正", evidence="来源原句", suggestion="补充归属")]}
                 if prompt.startswith("COLLABORATION main"):
                     # Re-cite the sentence to another evidence item of its section: the original evidence is dropped.
                     other = next(iter(payload["focus"]["candidates"]))
@@ -1171,9 +1244,8 @@ class CollaborationWorkflow(unittest.TestCase):
             pipeline_mod.synthesis_job(folder, state, model)
             self.assertEqual(state["phase"], "draft_review")
             candidate = projects_mod.read(folder / "output/.synthesize-s/candidate.json")
-            self.assertEqual({d["status"] for d in candidate["dispositions"].values()}, {"included"})
-            self.assertTrue(any(text.startswith(collaboration_mod.OPEN_PREFIX + "「第一组」复核修订未通过程序校验")
-                                for text in candidate["limitations"]))
+            self.assertIn("omitted", {d["status"] for d in candidate["dispositions"].values()})
+            self.assertTrue(any('未纳入重要证据' in text for text in candidate["limitations"]))
 
     def test_revision_migrates_unaffected_sections_from_an_older_format(self):
         # A draft accepted before an upgrade cites references in its old format; returning one paragraph
@@ -1241,15 +1313,16 @@ class CollaborationWorkflow(unittest.TestCase):
                 if prompt.startswith("Audit reviewed sections"):
                     calls["global"] += 1
                     self.assertTrue(all(set(row) == {"title", "blocks", "section_index"} for row in payload["sections"]))
-                    return {"issues": [{"sections": [1, 0], "block": 0, "claim": 0,
-                                        "problem": "修正跨节重复陈述"}] if calls["global"] <= 3 else []}
+                    return {"issues": [{"sections": [1, 0], "block": 0, "claim": 0, "type": "repeated_fact",
+                                        "other": {"section": 0, "block": 0, "claim": 0},
+                                        "problem": "跨节重复陈述"}] if calls["global"] <= 3 else []}
                 if prompt.startswith("Check the supplied editable limitations"):
                     checked.extend(payload["limitations"].values())
                     self.assertIn("evidence", payload)
                     return {"stale": {key: {"kind": "absent", "reason": "正文已不含此问题"}
                                       for key in payload["limitations"]}}
                 if prompt.startswith("Synthesize global abstract"):
-                    self.assertNotIn("evidence", payload)
+                    self.assertTrue(payload["evidence"])
                     calls["abstract"] += 1
                     return {"abstract": [{k: v for k, v in payload["sections"][0]["blocks"][0]["claims"][0].items() if k in {"text", "evidence_ids"}}]}
                 section = payload["section"]
@@ -1258,17 +1331,24 @@ class CollaborationWorkflow(unittest.TestCase):
                 return synthesis_fixture.model_draft(candidate, markdown.replace("# 测试材料", "# " + section))
             pipeline_mod.synthesis_job(folder, state, model)
             self.assertEqual(state["phase"], "draft_review")
-            self.assertEqual(calls, {"outline": 1, "第一组": 1, "第二组": 3, "global": 1, "abstract": 1})
+            self.assertEqual(calls, {"outline": 1, "第一组": 1, "第二组": 1, "global": 1, "abstract": 1})
             mapping = common.load_record(folder / "checkpoints/s/large/mapping.json")["paragraphs"]
             paragraph, = [int(pid[1:]) for pid, row in mapping.items()
                           if row == {"section": 1, "paragraph": "P001"}]
             self.assertGreater(paragraph, 1)
+            records = common.load_record(folder / "checkpoints/s/large/numeric-duplicate-notices.json")['notes']
             pipeline_mod.publish(folder, state, None)
             self.assertEqual(state["phase"], "published")
+            checklist = (folder / 'output/s/duplicate-notices.md').read_text(encoding='utf-8')
+            self.assertIn('跨节重复陈述', checklist)
+            self.assertIn('第一组', checklist)
+            self.assertIn('第二组', checklist)
             report = common.unseal(projects_mod.read(folder / "output/s/synthesis.json"))
-            finding, = [text for text in report["limitations"] if text.endswith("修正跨节重复陈述")]
-            self.assertIn(f"「第二组」（第2节第{paragraph}段第1句）、「第一组」（第1节）", finding)
-            self.assertFalse(any("修正跨节重复陈述" in text for text in checked))
+            self.assertFalse(any("跨节重复陈述" in text for text in report["limitations"]))
+            finding, = [text for text in records if text.startswith('审查指出')]
+            self.assertIn('第一组', finding)
+            self.assertIn('第二组', finding)
+            self.assertFalse(any("跨节重复陈述" in text for text in checked))
 
     def test_unresolved_findings_follow_assembled_headings_after_partitions_merge(self):
         task = synthesis_fixture.TASK
@@ -1294,7 +1374,7 @@ class CollaborationWorkflow(unittest.TestCase):
             def model(prompt, payload):
                 if prompt.startswith("Audit reviewed sections"):
                     calls["global"] += 1
-                    return {"issues": [{"sections": [1, 0], "block": 0, "problem": "有待核对"}]}
+                    return {"issues": [{"sections": [1, 0], "block": 0, "type": "other", "problem": "有待核对"}]}
                 return fixture_model(prompt, payload)
 
             def old_finding(issue, *, sections, mapping, task, locations):

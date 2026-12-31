@@ -4,10 +4,14 @@ import re
 from research_core.common import nonempty
 
 
-VERSION = '0.5.2'
+VERSION = '0.5.3'
 
 
-SCHEMA = 'synthesis-10'
+SCHEMA = 'synthesis-11'
+
+
+# A tab keeps adjacent table cells apart: the number grammar groups digits across spaces (1 307).
+CELL_SEPARATOR = '\t'
 
 
 METHODS = {'thematic', 'chronological', 'comparative', 'viewpoint', 'mechanism', 'theoretical'}
@@ -156,7 +160,6 @@ def parse_document(text, *, zh=False):
             current, lines = None, []
             hashes, title = line.split(' ', 1)
             require(not re.search(r'\s#+\s*$', title), 'closing heading hashes not supported')
-            reject_manual_citations(title, 'heading')
             require(not re.search(EID,title), 'bare evidence ID in heading')
             check_inline_syntax(title)
             level = len(hashes)

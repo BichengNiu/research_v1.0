@@ -76,23 +76,22 @@ def patch_key(row):
     # A draft sentence may hold a note of any JSON type; the key must stay hashable.
     return (text if isinstance(text, str) else json.dumps(text, ensure_ascii=False),
             frozenset(row.get("evidence_ids") or ()),
-            note if note is None or isinstance(note, str) else json.dumps(note, ensure_ascii=False))
+            note if note is None or isinstance(note, str) else json.dumps(note, ensure_ascii=False),
+            json.dumps(row.get("calculations", []), sort_keys=True, ensure_ascii=False))
 
 
 def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, section_title, attempt, tried=None,
-                    advisory=False, deletions=None, sentences=()):
+                    advisory=False, support_context=None, migration=False, additional_evidence=()):
     """Repair failing sentences by patch (and whole malformed blocks) and add missing important evidence.
 
     tried collects the patches of earlier attempts on the same draft: a sentence that still fails the program check
     after one is not written again with the same text and citations, which the same check would reject again.
 
-    A list passed as deletions lets the model delete a repeated sentence in favour of one of ``sentences``; the
-    deletions are collected there for the caller to check against the whole article.
     """
     tried = set() if tried is None else tried
     zh = task["language"].lower().startswith("zh")
     indices = sorted(defect.blocks)
-    failing, sentence_targets, required, optional = [], {}, {}, set()
+    failing, sentence_targets, required, optional, note_targets = [], {}, {}, set(), set()
     cited = set()
     # The required items the request must write, then the model's own suggestions the request may also carry.
     requested = list(defect.missing)
@@ -110,10 +109,13 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
         slots = patch_mod.claim_slots(block)
         located = {}
         if slots is not None:
-            located = {row["claim"]: row for row in defect.sentences.get(index, [])}
+            located = {row["claim"]: row for row in defect.sentences.get(index, []) if row['claim'] is not None}
+            if any(row['claim'] is None for row in defect.sentences.get(index, [])):
+                note_targets.add(index)
+                entry['note_target'] = block.get('note', '')
             for ordinal in patch_mod.failing_claims(block, evidence, zh):
                 located.setdefault(ordinal, dict(claim=ordinal))
-            if not located:
+            if not located and index not in note_targets:
                 try:
                     document.compile_block(deepcopy(block), evidence, zh, [], [])
                 except (ValueError, KeyError, TypeError):
@@ -124,9 +126,10 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
             entry["mode"] = "block"
             entry["failing_sentences"] = defect.sentences.get(index, [])
         else:
-            required[index] = set(located)
+            if located:
+                required[index] = set(located)
             # A defect found only at block level (for example an AI finding) lets any sentence of the block change.
-            sentence_targets[index] = set(located) or set(range(len(slots)))
+            sentence_targets[index] = set(located) or (set() if index in note_targets else set(range(len(slots))))
             entry.update(mode="sentences", patchable_claims=sorted(sentence_targets[index]),
                          claims=claim_rows(block, slots),
                          failing_sentences=[dict(row, statement=row.get("statement",
@@ -141,7 +144,7 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
     block_mode = {entry["index"] for entry in failing if entry["mode"] == "block"}
     missing = {eid: evidence[eid]["summary"] for eid in requested}
     optional_items = {eid: evidence[eid]["summary"] for eid in suggested}
-    cited |= set(requested) | set(suggested)
+    cited |= set(requested) | set(suggested) | (set(additional_evidence) & evidence.keys())
     matched, locations, outline = [], {}, []
     if not indices:
         # Nothing failed: the model has no sentence to fix and no body to see. Give it the body and, for each item
@@ -176,18 +179,22 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
     rows.update(support)
     prompt = (
         "Repair only the supplied failing blocks of the assigned section. Return only "
-        '{"patches":[{"block":0,"claim":0,"text":"","evidence_ids":[]}],"replacements":[{"index":0,"block":{}}],'
+        '{"patches":[{"block":0,"claim":0,"text":"","evidence_ids":[]}],"note_patches":[{"block":0,"note":"","evidence_ids":[]}],"replacements":[{"index":0,"block":{}}],'
         '"additions":[{"after":-1,"block":{}}]}. '
         "Each failing block has a mode. For mode sentences, change only sentences: return one patch for every "
         "sentence in failing_sentences, giving block, claim (the sentence number in the block's claims), the new "
         "text and its evidence_ids, with an optional note. A claim shown with cells is a table row: its patch "
         "gives cells, a list of one string per header, instead of text. " + patch_mod.NOTE_RULE + " A patch "
-        "must name a claim listed in patchable_claims; the host replaces only that sentence and keeps every other "
-        "sentence exactly as it is, so never repeat or rewrite an unnamed sentence. When the block has no "
+        "must name a claim listed in patchable_claims; never repeat or rewrite an unnamed sentence. For a block with "
+        "note_target, use note_patches to replace its actual block note; do not put it in a row or sentence note. "
+        "A sourced table note may include evidence_ids from evidence; omit that field for an uncited note. "
+        "support_context contains evidence cited by the audit from other sections for interpretation only; "
+        "cite only IDs in evidence. "
+        "When the block has no "
         "located failing sentence, patch only the sentences the error requires. For mode block, return exactly "
         "one replacement for that block (the block itself is malformed). Do not replace a mode sentences block "
         "and do not patch a mode block block. A failing sentence marked previous_patch_failed was already rewritten "
-        "once and failed the same program check: do not write it again with the same text, citations and note. supporting_evidence "
+        "once and still fails: do not write it again with the same text, citations and note. supporting_evidence "
         "lists supplied evidence IDs whose quote, value, period, title or date contains a reported unsupported "
         "number; when the number is factual, cite one of them, otherwise remove the number. Every patched "
         "sentence must cite supplied evidence IDs. Use additions only to "
@@ -201,18 +208,27 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
         "literally (missing_locations names them), and only those listed in patchable_claims may be patched, to "
         "cite the missing evidence too while keeping the sentence otherwise as it is. Otherwise return additions "
         "(after = the index of the block to follow, -1 for the start). "
+        "Do not remove or rewrite content to address repetition; duplicate findings are recorded for the researcher. "
         "Do not return a complete article. "
         "Follow the shared body-block contract:\n" + collaboration.SYNTHESIS_BLOCK_RULE)
-    if deletions is not None:
-        prompt += ("\nsentences lists the sentences of every section the findings name. "
-                   + synthesis_contracts_mod.DELETION_RULE + " A deletion answers its failing sentence in patches.")
+    if migration:
+        prompt = prompt.replace("Use additions only to write missing important evidence;",
+                                "Use additions to write missing important evidence or move content from a located table row note;")
+        prompt = prompt.replace("For a block with note_target, use note_patches to replace its actual block note;",
+                                "For a located table, use note_patches to replace its actual block note when needed;")
+        prompt += (" For the located table only, you may move content from the flagged row note "
+                   "to that table note or a new paragraph immediately after that table. Preserve supported "
+                   "substantive information unless the finding calls for its correction or removal. "
+                   "Use only supplied section evidence and do not modify unrelated locations.")
+    prompt += (" Preserve the source relationship and uncertainty when repairing a claim; "
+               "do not change a comparison period or narrow an unknown scope without evidence.")
     payload = dict(task=task, section=section_title, failing_blocks=failing,
                    missing_important_evidence=missing, suggested_evidence=optional_items,
                    matched_blocks=matched, missing_locations=locations, body_outline=outline,
                    evidence=rows, total_blocks=len(draft["blocks"]),
                    supporting_evidence=sorted(support), validation_feedback="")
-    if deletions is not None:
-        payload["sentences"] = list(sentences)
+    if support_context:
+        payload['support_context'] = support_context
     identity = common.key(["targeted-repair", collaboration.execution_key(generate), prompt, payload, attempt])
     path = checkpoint / "repairs" / (identity + ".json")
     refused = checkpoint / "refused-repairs" / path.name
@@ -230,25 +246,35 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
 
     def checked(response):
         if (not isinstance(response, dict) or not response
-                or not set(response) <= {"patches", "replacements", "additions"}):
+                or not set(response) <= {"patches", "note_patches", "replacements", "additions"}):
             raise ValueError("repair must contain patches, replacements and/or additions")
         patches = response.get("patches", [])
+        note_patches = response.get('note_patches', [])
         replacements = response.get("replacements", [])
         additions = response.get("additions", [])
-        if advisory and (replacements or additions):
+        if advisory and (replacements or additions and not migration):
             raise ValueError("an advisory repair may only patch the supplied sentences")
-        if not all(isinstance(value, list) for value in (patches, replacements, additions)):
+        if not all(isinstance(value, list) for value in (patches, note_patches, replacements, additions)):
             raise ValueError("patches/replacements/additions must be lists")
-        named, rewrites, removals = set(), [], []
+        allowed_notes = note_targets | ({i for i in indices if draft["blocks"][i].get("kind") == "table"} if migration else set())
+        if (any(not isinstance(row, dict) or not {'block', 'note'} <= set(row)
+                or set(row) - {'block', 'note', 'evidence_ids'}
+                or type(row['block']) is not int or row['block'] not in allowed_notes
+                or not isinstance(row['note'], str)
+                or ('evidence_ids' in row and (draft['blocks'][row['block']].get('kind') != 'table'
+                    or not row['note'] or not isinstance(row['evidence_ids'], list) or not row['evidence_ids']
+                    or any(not isinstance(eid, str) or eid not in evidence for eid in row['evidence_ids'])))
+                for row in note_patches)
+                or not note_targets <= {row['block'] for row in note_patches}
+                or len(note_patches) != len({row['block'] for row in note_patches})):
+            raise ValueError('note patches must address every supplied block note exactly once')
+        named, rewrites = set(), []
         for row in patches:
             if (not isinstance(row, dict) or type(row.get("block")) is not int or type(row.get("claim")) is not int
                     or row["claim"] not in sentence_targets.get(row["block"], ())
                     or (row["block"], row["claim"]) in named):
                 raise ValueError("patch must name a supplied failing sentence exactly once")
             named.add((row["block"], row["claim"]))
-            if deletions is not None and "delete" in row:
-                removals.append(patch_mod.deletion_row(row))
-                continue
             rewrites.append(row)
             group, position = patch_mod.claim_slots(draft["blocks"][row["block"]])[row["claim"]]
             # A wrong shape is reported before a repeat.
@@ -264,7 +290,7 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
                                  + ", ".join(f"{index}:{claim}" for claim in unpatched))
             if not any(block == index for block, _ in named):
                 raise ValueError(f"repair must patch a sentence of failing block {index}")
-        for index in sentence_targets.keys() - required.keys() - optional:
+        for index in sentence_targets.keys() - required.keys() - optional - note_targets:
             if not any(block == index for block, _ in named):
                 raise ValueError(f"repair must patch a sentence of failing block {index}")
         seen = set()
@@ -284,10 +310,14 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
                     or type(row["after"]) is not int or not -1 <= row["after"] < len(draft["blocks"])
                     or not isinstance(row["block"], dict)):
                 raise ValueError("invalid added block")
+            if migration and (row["after"] not in indices
+                              or draft["blocks"][row["after"]].get("kind") != "table"
+                              or row["block"].get("kind") != "paragraph"):
+                raise ValueError("advisory additions must be paragraphs immediately after a located table")
             clean_additions.append(row)
-        if not patches and not clean_replacements and not clean_additions:
+        if not patches and not note_patches and not clean_replacements and not clean_additions:
             raise ValueError("repair returned no blocks")
-        return rewrites, clean_replacements, clean_additions, removals
+        return rewrites, note_patches, clean_replacements, clean_additions
 
     def empty_feedback():
         sentences = "; ".join(f"{entry['index']}:{row['claim']} \"{row.get('statement', '')}\" cites "
@@ -308,7 +338,7 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
                 + " (supporting_evidence lists those containing the reported numbers).")
 
     if path.is_file():
-        patches, replacements, additions, removals = checked(common.load_record(path))
+        patches, note_patches, replacements, additions = checked(common.load_record(path))
         calls.note_reused(generate)
     else:
         error = ""
@@ -324,7 +354,7 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
             # A response replayed from the response cache is not a new model call and is not counted again.
             live = calls_before is not None and generate.run_progress.calls > calls_before
             try:
-                patches, replacements, additions, removals = checked(response)
+                patches, note_patches, replacements, additions = checked(response)
             except (ValueError, KeyError, TypeError) as exc:
                 summary = dict(failing_blocks=indices, missing_count=len(requested), suggested_count=len(suggested),
                                feedback_hash=common.key(error))
@@ -348,6 +378,17 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
                 common.save_record(refused, {"error": message})
             raise ValueError(message)
     repaired = patch_mod.apply_patches(draft, patches, sentence_targets)
+    for row in note_patches:
+        block = repaired['blocks'][row['block']]
+        old_note = block.get('note')
+        if row['note']:
+            block['note'] = row['note']
+        else:
+            block.pop('note', None)
+        if 'evidence_ids' in row:
+            block['note_evidence_ids'] = row['evidence_ids']
+        elif row['note'] != old_note:
+            block.pop('note_evidence_ids', None)
     for row in patches:
         group, position = patch_mod.claim_slots(repaired["blocks"][row["block"]])[row["claim"]]
         tried.add(patch_key(group[position]))
@@ -357,17 +398,18 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
     for row in sorted(reversed(additions), key=lambda row: row["after"], reverse=True):
         blocks.insert(row["after"] + 1, row["block"])
     repaired["blocks"] = blocks
-    if removals:
-        deletions.extend(removals)
     return repaired
 
 
-def abstract_claim_errors(abstract, evidence, included, zh):
+def abstract_claim_errors(abstract, evidence, included, zh, units):
     """Mechanical check of the whole abstract; the same check, claim by claim, locates the failing sentences."""
-    document.validate_abstract(document.render_claims(abstract, evidence, zh), included, evidence)
+    for ordinal, claim in enumerate(abstract):
+        if isinstance(claim, dict) and claim.get('evidence_ids') == []:
+            raise ValueError(f'abstract claim {ordinal + 1} requires at least one included evidence ID')
+    document.validate_abstract(document.render_claims(abstract, evidence, zh), included, evidence, units)
 
 
-def repair_global_abstract(generate, root, abstract, evidence, included, zh):
+def repair_global_abstract(generate, root, abstract, evidence, included, zh, units):
     """One bounded sentence patch of a rejected global abstract, or None when it cannot be repaired.
 
     Only the sentences that fail the program check on their own are named; the model gets each with its cited
@@ -379,7 +421,7 @@ def repair_global_abstract(generate, root, abstract, evidence, included, zh):
     failing = {}
     for ordinal, claim in enumerate(abstract):
         try:
-            abstract_claim_errors([claim], evidence, included, zh)
+            abstract_claim_errors([claim], evidence, included, zh, units)
         except (ValueError, KeyError, TypeError) as exc:
             failing[ordinal] = str(exc)
     if not failing:
@@ -388,13 +430,17 @@ def repair_global_abstract(generate, root, abstract, evidence, included, zh):
              if isinstance(eid, str) and eid in evidence}
     body = {eid: evidence[eid] for eid in included}
     support = repair_support(body, list(failing.values()), cited)
-    rows = {eid: context_mod.synthesis_evidence_view(evidence[eid]) for eid in sorted(cited | set(support))}
+    empty_citations = any(not abstract[ordinal].get('evidence_ids') for ordinal in failing)
+    available = included if empty_citations else cited | set(support)
+    rows = {eid: context_mod.synthesis_evidence_view(evidence[eid]) for eid in sorted(available)}
     prompt = (
         "Repair only the abstract sentences named in failing_sentences. Return only "
         '{"patches":[{"claim":0,"text":"","evidence_ids":[]}]}, one patch for every sentence in failing_sentences. '
-        "The host replaces only the named sentence and keeps every other sentence exactly as it is. "
+        "Leave every other sentence unchanged. "
         "supporting_evidence lists included body evidence IDs whose quote, value, period, title or date contains a "
         "reported unsupported number; when the number is factual, cite one of them, otherwise remove the number. "
+        "Every patched sentence requires at least one supplied included evidence ID. For an empty citation, "
+        "the evidence map includes the body evidence and its source anchors so you can select support. "
         "Cite only supplied evidence IDs and add no new fact.")
     payload = dict(language="zh" if zh else "en",
                    abstract=[dict(claim=ordinal, text=claim.get("text"), evidence_ids=claim.get("evidence_ids"))

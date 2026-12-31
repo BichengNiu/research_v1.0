@@ -53,7 +53,7 @@ class ReviewUnits(unittest.TestCase):
 
         with patch.object(review_mod, "review_unit_groups", return_value=[[0, 1]]), \
                 patch.object(collaboration, "run", run), patch.object(draft_mod, "validate_draft", validate):
-            result, notes, opinions, _ = review_mod.review_sections(context_mod.SynthesisContext(
+            result, notes, opinions, _, _ = review_mod.review_sections(context_mod.SynthesisContext(
                 task={"language": "zh"}, evidence={}, books={}, instructions="", payload={"scope": {}},
                 generate=lambda prompt, data: {}, root=Path("review")), sections)
         self.assertEqual([row["draft"]["blocks"] for row in result], [[], [{"kind": "revised 1"}]])
@@ -68,7 +68,7 @@ class ReviewUnits(unittest.TestCase):
             audit.update(open_issues={"A1": finding}, material_issues={"A1": finding})
             return {"sections": [dict(index=0, title="S0", blocks=[])]}
 
-        _, notes, opinions, _ = self.review(run, count=1)
+        _, notes, opinions, _, _ = self.review(run, count=1)
         self.assertEqual(opinions, [OPEN + "malformed location"])
         self.assertEqual(len(notes), 1)
 
@@ -98,7 +98,7 @@ class ReviewUnits(unittest.TestCase):
             audit.update(open_issues={"x": finding}, material_issues={"x": finding})
             return {"sections": [{"index": unit, "title": f"S{unit}", "blocks": []}]}
 
-        _, notes, opinions, material = self.review(run)
+        _, notes, opinions, material, _ = self.review(run)
         self.assertEqual(opinions, material)
         self.assertEqual([text.rsplit("：", 1)[-1] for text in opinions], ["opinion 0", "opinion 2"])
         self.assertEqual([text.split("「")[1].split("」")[0] if "「" in text else "blocked" for text in notes],
@@ -187,8 +187,8 @@ class LargeSynthesisSchedule(unittest.TestCase):
         def audit(model):
             def wrapped(prompt, payload):
                 if prompt.startswith("Audit reviewed sections"):
-                    return {"issues": [{"sections": [0], "block": 0, "claim": 0, "problem": "first problem"},
-                                       {"sections": [1], "block": 0, "claim": 0, "problem": "second problem"}]}
+                    return {"issues": [{"sections": [0], "block": 0, "claim": 0, "type": "other", "problem": "first problem"},
+                                       {"sections": [1], "block": 0, "claim": 0, "type": "other", "problem": "second problem"}]}
                 return model(prompt, payload)
             return wrapped
 
@@ -208,8 +208,8 @@ class LargeSynthesisSchedule(unittest.TestCase):
         def audit(model):
             def wrapped(prompt, payload):
                 if prompt.startswith("Audit reviewed sections"):
-                    return {"issues": [{"sections": [0], "block": 0, "claim": 0, "problem": "first problem"},
-                                       {"sections": [1], "block": 0, "claim": 0, "problem": "second problem"}]}
+                    return {"issues": [{"sections": [0], "block": 0, "claim": 0, "type": "other", "problem": "first problem"},
+                                       {"sections": [1], "block": 0, "claim": 0, "type": "other", "problem": "second problem"}]}
                 return model(prompt, payload)
             return wrapped
 
@@ -240,7 +240,7 @@ class LargeSynthesisSchedule(unittest.TestCase):
                 if prompt.startswith("COLLABORATION independent") and "abstract" in payload["draft"]:
                     return {"issues": []}
                 if prompt.startswith("Audit reviewed sections"):
-                    return {"issues": [{"sections": [0], "problem": "未定位的意见"}]}
+                    return {"issues": [{"sections": [0], "type": "other", "problem": "未定位的意见"}]}
                 return wrap(model)(prompt, payload)
             return wrapped
 
@@ -261,17 +261,17 @@ class LargeSynthesisSchedule(unittest.TestCase):
         def wrap(model):
             def wrapped(prompt, payload):
                 if prompt.startswith("Audit reviewed sections"):
-                    return {"issues": [{"sections": [0], "problem": "未定位的意见"}]}
+                    return {"issues": [{"sections": [0], "type": "other", "problem": "未定位的意见"}]}
                 if prompt.startswith("Check the supplied editable limitations"):
                     requests.append(dict(payload["limitations"]))
                     return {"stale": {key: {"kind": "absent", "reason": "正文已修复"}
-                                      for key in payload["limitations"]}}
+                                      for key in payload["limitations"] if key not in payload["retained_keys"]}}
                 return model(prompt, payload)
             return wrapped
 
         candidate = self.synthesize(wrap, patches=[patch.object(collaboration, "run", run_with_open_abstract)])
         self.assertEqual(len(requests), 1)
-        self.assertFalse(any("意见" in text for text in requests[0].values()))
+        self.assertTrue(any("意见" in text for text in requests[0].values()))
         self.assertTrue(any("摘要意见" in text for text in candidate["limitations"]))
         self.assertTrue(any("未定位的意见" in text for text in candidate["limitations"]))
 

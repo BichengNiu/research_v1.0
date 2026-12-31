@@ -647,41 +647,8 @@ def duplicate_summaries(evidence):
     return {eid for ids in groups.values() if len(ids) > 1 for eid in ids}
 
 
-def forecast_row(label, row, chunk, chunks):
-    """A year-end oil-output row shares its forecast basis across country columns."""
-    match = re.fullmatch(r'(\d{4})年底(?:石油|原油)日产量', label)
-    if not match or chunk['kind'] != 'visual_transcription':
-        return None
-    year = match[1]
-    values = re.findall(r'\d+(?:\.\d+)?万桶', row)
-    if not values:
-        return None
-    stated = re.compile(r'预计(?:' + year + r'年)?年底(?:将)?达到('
-                        + '|'.join(map(re.escape, values)) + ')')
-    section = section_heading(chunks, chunk['chunk_id'])
-    if section is None:
-        return None
-    in_section = False
-    for candidate in chunks:
-        if candidate == section:
-            in_section = True
-            continue
-        if not in_section:
-            continue
-        if candidate['kind'] == 'heading' or heading_provenance(candidate)[0]:
-            break
-        text = candidate['text']
-        if candidate['kind'] == 'paragraph' and year + '年' in text and '日产量' in text:
-            if stated.search(text):
-                return dict(chunk_id=candidate['chunk_id'], quote=text, quote_start=0)
-    return None
 
 
-REGIONAL_NAMES = re.compile(r'阿联酋|沙特(?:阿拉伯)?|阿曼|卡塔尔|巴林|科威特|海合会|迪拜|阿布扎比')
-NAMED_INDICATORS = re.compile(
-    r'实际增加值|实际GDP|名义GDP|非石油GDP|石油GDP|CPI通胀率|通胀率|'
-    r'财政(?:盈余|赤字|收入|支出)|经常账户盈余|(?:公共|合并)?债务率|'
-    r'非石油(?:贸易额|出口额|经济)|(?:原油|石油)?日产量|非石油PMI|基准利率')
 
 
 def pdf_row_label(line):
@@ -692,31 +659,8 @@ def pdf_row_label(line):
     return label if label and len(label) <= 80 and re.search(r'[^\W\d_]', label) else None
 
 
-def printed_indicator(quote, summary):
-    """Only copy a uniquely named metric that appears in both source and claim."""
-    names = {m for m in NAMED_INDICATORS.findall(summary) if m in quote}
-    return next(iter(names)) if len(names) == 1 else None
 
 
-def chart_geography(chunk, chunks):
-    """Identify the subject of a single-country macro table from its preceding text."""
-    loc = visual_location(chunk['location'])
-    if not any(c['kind'] == 'visual_transcription' and visual_location(c['location']) == loc
-               and '宏观经济历史数据及预测' in c['text'] for c in chunks):
-        return None
-    previous = None
-    for c in chunks:
-        if c['kind'] == 'visual_transcription' and visual_location(c['location']) == loc:
-            break
-        if c['kind'] == 'heading':
-            previous = None
-        elif c['kind'] == 'paragraph':
-            previous = c
-    if previous:
-        names = set(REGIONAL_NAMES.findall(previous['text']))
-        if len(names) == 1:
-            return next(iter(names)), previous
-    return None
 
 
 def numeric_reference_period(atom):
@@ -740,19 +684,8 @@ def numeric_reference_period(atom):
     return None
 
 
-CITING_SUFFIX = re.compile(r'\s*(?:认为|称|表示|指出|材料|报告)')
 
 
-def citing_institution(value, issuer, cited):
-    """The citing report of a quoted institution is the issuer its section heading
-    names, distinct from the cited original_institution. A name followed only by a
-    reporting verb or 材料/报告 is that issuer; any other value is not a citing report."""
-    if not isinstance(value, str) or not issuer:
-        return None
-    value = value.strip()
-    if value.startswith(issuer) and CITING_SUFFIX.fullmatch(value[len(issuer):]):
-        value = issuer
-    return value if value == issuer and value != cited else None
 
 
 def chunk_blocks(doc):
@@ -847,6 +780,9 @@ def host_context(e, chunk, chunks, *, table_header_anchor=_HEADER_UNSET):
     exact table header anchor, the section heading anchor for provenance printed
     only there, and numeric bounds. chunks are in reading order. Returns a new record."""
     e = dict(e)
+    model_institution = nonempty(e.get('original_institution'))
+    if e.get('publication_date') is not None and not valid_publication_date(e['publication_date']):
+        e['publication_date'] = None
     header = (table_header(chunk, e.get('quote_start'), chunks)
               if table_header_anchor is _HEADER_UNSET else table_header_anchor)
     legacy_header = legacy_table_header(chunk, e.get('quote_start'), chunks)
@@ -858,32 +794,17 @@ def host_context(e, chunk, chunks, *, table_header_anchor=_HEADER_UNSET):
     if heading:
         institution, title = heading_provenance(heading)
         anchor = dict(chunk_id=heading['chunk_id'], quote=heading['text'], quote_start=0)
-        preceding = {c['chunk_id'] for c in chunks if c['chunk_id'] != heading['chunk_id']
-                     and c['kind'] == 'heading'}
         current = e.get('original_institution')
-        # An earlier section heading cannot establish the issuer of this section.
-        local = dict(e, relation_anchors=[a for a in anchors if a['chunk_id'] not in preceding])
-        if institution and (not nonempty(current)
-                            or current.strip().casefold() in GENERIC_INSTITUTIONS
-                            or anchored_text(e, current) and not anchored_text(local, current)):
+        if institution and not nonempty(current):
             e['original_institution'] = institution
         current = e.get('original_institution')
-        # A date printed only in an earlier section heading dates another report.
-        if (e.get('publication_date') is not None and anchored_source_field(e, 'publication_date')
-                and not anchored_source_field(local, 'publication_date')):
-            e['publication_date'] = None
         if institution and current == institution:
-            if title:
+            if title and not nonempty(e.get('report_title')):
                 e['report_title'] = title
             dates = REPORT_DATE.findall(title or '')
-            if len(dates) == 1 and valid_publication_date(dates[0]):
+            if not e.get('publication_date') and len(dates) == 1 and valid_publication_date(dates[0]):
                 e['publication_date'] = dates[0]
-        elif (institution and nonempty(current)
-              and re.search(r'报告(?:引用|援引|转引)' + re.escape(current), e.get('quote') or '')):
-            e['attribution'] = institution
-            if anchor not in anchors:
-                anchors.append(anchor)
-        for k in (*SOURCE_TEXT_FIELDS, 'report_title'):
+        for k in (*SOURCE_TEXT_FIELDS, 'report_title', 'attribution'):
             if nonempty(e.get(k)) and anchored_text(dict(e, quote=heading['text'], relation_anchors=[]), e[k]):
                 if anchor not in anchors:
                     anchors.append(anchor)
@@ -892,29 +813,12 @@ def host_context(e, chunk, chunks, *, table_header_anchor=_HEADER_UNSET):
         if caption:
             issuer = caption[1].strip()
             # Only a single named source is an issuer; 「Wind，作者整理」 lists compilers.
-            if (issuer.casefold() not in GENERIC_INSTITUTIONS
+            if (not model_institution and issuer.casefold() not in GENERIC_INSTITUTIONS
                     and not re.search(r'[，,、；;/]|整理|公开资料|公告', issuer)):
                 e['original_institution'] = issuer
                 anchor = dict(chunk_id=chunk['chunk_id'], quote=caption[0], quote_start=caption.start())
                 if anchor not in anchors:
                     anchors.append(anchor)
-                if heading and issuer != institution:
-                    e.pop('report_title', None)
-                    e['publication_date'] = None
-    if e.get('publication_date') is not None and not valid_publication_date(e['publication_date']):
-        e['publication_date'] = None
-    if (current := e.get('original_institution')) and isinstance(current, str) and current.strip().casefold() in GENERIC_INSTITUTIONS:
-        e['original_institution'] = None
-    if 'attribution' in e:
-        issuer = heading_provenance(heading)[0] if heading else None
-        citing = citing_institution(e['attribution'], issuer, e.get('original_institution'))
-        if citing is None:
-            e.pop('attribution')
-        else:
-            e['attribution'] = citing
-            anchor = dict(chunk_id=heading['chunk_id'], quote=heading['text'], quote_start=0)
-            if anchor not in anchors:
-                anchors.append(anchor)
     if e.get('value') is not None:
         if e.get('reference_period') in (None, 'unknown'):
             if period := numeric_reference_period(e):
@@ -931,35 +835,9 @@ def host_context(e, chunk, chunks, *, table_header_anchor=_HEADER_UNSET):
                     e['indicator'] = legacy_column
             if column and e.get('reference_period') in (None, 'unknown') and re.fullmatch(r'\d{4}年?[A-Za-z]?', column):
                 e['reference_period'] = column
-            marked_period = re.fullmatch(r'\d{4}年?([ef])', legacy_column or '', re.I)
-            if marked_period and e.get('information_type') in ('事实数据', '预测/估计数据'):
-                subtype = '估计数据' if marked_period[1].lower() == 'e' else '预测数据'
-                e.update(reference_period=legacy_column, information_type='预测/估计数据',
-                         information_subtype=subtype, classification_reason=f'图表表头 {legacy_column} 标为{subtype}')
-            elif legacy_header and e.get('information_type') == '事实数据':
-                forecast = forecast_row(row_label, table_row, chunk, chunks)
-                if '预测' in row_label or forecast:
-                    e.update(information_type='预测/估计数据', information_subtype='预测数据',
-                             classification_reason='图表行标签或同节正文明确为预测')
-                    if forecast and forecast not in anchors:
-                        anchors.append(forecast)
-        if e.get('geography') in (None, 'unknown') and chunk['kind'] == 'visual_transcription':
-            if context := chart_geography(chunk, chunks):
-                geography, paragraph = context
-                e['geography'] = geography
-                offset = paragraph['text'].index(geography)
-                anchor = dict(chunk_id=paragraph['chunk_id'], quote=geography, quote_start=offset)
-                if anchor not in anchors:
-                    anchors.append(anchor)
         if e.get('indicator') in (None, 'unknown'):
-            if indicator := printed_indicator(e.get('quote') or '', e.get('summary') or ''):
-                e['indicator'] = indicator
-            elif chunk['kind'] == 'text_block' and (label := pdf_row_label(e.get('quote') or '')):
+            if chunk['kind'] == 'text_block' and (label := pdf_row_label(e.get('quote') or '')):
                 e['indicator'] = label
-    elif e.get('information_type') == '预测/估计数据' and re.search(
-            r'判断.{0,35}(?:悲观|谨慎)|较.{0,30}(?:悲观|谨慎)|更为?(?:悲观|谨慎)', e.get('quote') or ''):
-        e.update(information_type='观点判断', information_subtype='评价判断',
-                 classification_reason='原文比较预测判断的倾向')
     e.pop('value_min', None)
     e.pop('value_max', None)
     if e.get('value') is not None:
@@ -1083,12 +961,8 @@ def atom_issues(doc,e,ch,anchor_chunks,*,cells=None,strict_source_fields=True):
     bad=problems.append
     eid=e.get('id')
     if 'attribution' in e and not nonempty(e['attribution']): bad('invalid attribution')
-    elif strict_source_fields and 'attribution' in e:
-        heading = section_heading(doc['chunks'], e.get('chunk_id'))
-        issuer = heading_provenance(heading)[0] if heading else None
-        if (citing_institution(e['attribution'], issuer, e.get('original_institution')) != e['attribution']
-                or not anchored_text(e, e['attribution'])):
-            bad('attribution must be the citing report institution named by the section heading')
+    elif strict_source_fields and 'attribution' in e and not anchored_text(e, e['attribution']):
+        bad('attribution must be printed in the quote or a relation anchor')
     if strict_source_fields and e.get('publication_date') is not None and not valid_publication_date(e['publication_date']):
         bad('invalid publication date')
     if 'report_title' in e and not anchored_text(e, e['report_title']):

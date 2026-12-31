@@ -46,6 +46,30 @@ def restricted_context(payload, subset):
     return fields
 
 
+def source_necessary_context(evidence, subset):
+    """Same-source context and non-data statements filed under other sections: distinct original text, not citable."""
+    sources = {row['source'] for row in subset.values()}
+    held = {(row['source'], row['location'], row['quote']) for row in subset.values()}
+    rows = {}
+    for eid, row in evidence.items():
+        place = row['source'], row['location'], row['quote']
+        if (eid not in subset and row['source'] in sources and place not in held
+                and (row.get('relevance') == 'necessary_context'
+                     or row.get('relevance') == 'direct' and row.get('value') is None)):
+            rows.setdefault(place, {key: row[key] for key in ('source', 'report_label', 'location', 'quote')
+                                    if key in row})
+    return list(rows.values())
+
+
+def source_necessary_evidence(evidence, subset):
+    """Selected same-source context with its identity and original location intact."""
+    sources = {row['source'] for row in subset.values()}
+    return {eid: row for eid, row in evidence.items()
+            if eid not in subset and row['source'] in sources
+            and (row.get('relevance') == 'necessary_context'
+                 or row.get('relevance') == 'direct' and row.get('value') is None)}
+
+
 def source_paragraphs(evidence, locations=None):
     """Join the distinct selected quotes of each source paragraph in source order.
 
@@ -154,7 +178,7 @@ def synthesis_call_estimate(evidence):
                for i, row in enumerate(rows)]
     batches = sum(1 for _ in selection_mod.selection_batches(compact, max_bytes=90000))
     calls = (1 + batches + sections * (1 + synthesis_contracts_mod.SYNTHESIS_SECTION_REPAIR_RATE) + units * 3 + 4 + 1
-             + synthesis_contracts_mod.SYNTHESIS_SEMANTIC_REPAIRS)
+             + synthesis_contracts_mod.SYNTHESIS_SEMANTIC_REPAIRS * 2)
     return int(round(calls)), sections
 
 
@@ -184,13 +208,22 @@ def related_candidates(subset, evidence):
 
 
 def global_audit_evidence(evidence, cited_ids):
-    """All candidates as summaries; cited evidence also carries its bounded original quote."""
+    """All candidates with locations; cited evidence carries its complete original quote."""
     return {eid: {k: row[k] for k in ("summary", "source", "original_institution", "value", "unit",
                   "reference_period", "qualifier", "information_type", "attribution", "relation_anchors",
-                  "indicator", "subjects", "geography", "basis", "publication_date")
+                  "indicator", "subjects", "geography", "basis", "publication_date", "location")
                   if k in row and row[k] is not None}
-                  | ({"quote": row["quote"][:synthesis_contracts_mod.SEMANTIC_QUOTE_LIMIT]} if eid in cited_ids else {})
+                  | ({"quote": row["quote"]} if eid in cited_ids else {})
             for eid, row in evidence.items()}
+
+
+def source_evidence_context(evidence, cited_ids):
+    """Model evidence context with source locations for abstract and limitation review."""
+    result = global_audit_evidence(evidence, cited_ids)
+    for eid, row in result.items():
+        if evidence[eid].get('location') is not None:
+            row['location'] = evidence[eid]['location']
+    return result
 
 
 def opinion_context(units, evidence):

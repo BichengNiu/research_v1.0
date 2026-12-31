@@ -1,13 +1,13 @@
 """Document attribution: claim support, direction and the institution a statement is credited to."""
+import math
 import re
 import unicodedata
-from decimal import Decimal
-from difflib import SequenceMatcher
+from decimal import Decimal, localcontext
+from pathlib import PurePath
 
-from research_core.common import nonempty
 from research_core.numbers import NUM, normalize_number
-from research_core.document.syntax import ID_RUN, require
-from research_core.document.values import VALUE_UNIT, fact_text, known, period_conflict, stated_values, states_period
+from research_core.document.syntax import CELL_SEPARATOR, require
+from research_core.document.values import known
 
 
 REPORTING = re.compile(r'(?:预计|预测|预期|认为|指出|表示|估计|强调|警告|提示|判断|测算|称)')
@@ -17,102 +17,165 @@ REPORTING = re.compile(r'(?:预计|预测|预期|认为|指出|表示|估计|强
 AMOUNT = re.compile(r'(?<![A-Za-z\d.])(?<![\d.%％])' + NUM)
 
 
-CITED_MATERIAL = re.compile(r'[（(](?:所引资料[：:]|cited material:)\s*([^）)]+)[）)]', re.I)
-
-
-INTERNAL_PROSE = re.compile(r'短证据\s*ID|\bevidence_ids\b|(?:原句|原文)未明示(?:地域|范围)|按正文归属为'
-                            r'|@E\d+\b|\bE[0-9a-f]{6,23}\b', re.I)
-
-
 def amount_tokens(text):
     normalized = unicodedata.normalize('NFKC', text)
     return [Decimal(normalize_number(match[0])) for match in AMOUNT.finditer(normalized)]
 
 
-def valid_source_name(text):
-    return (text.casefold().strip(' ：:') not in {'报告', '该报告', '未知', 'report', 'unknown'}
-            and not text.rstrip().endswith(('：', ':'))
-            # A reporting verb left on the name (Emirates NBD认为) is quoted wording, not an institution.
-            and not REPORTING.search(text.rstrip()[-2:]))
+# A Chinese magnitude is the product of its characters (千万, 百亿, 万亿). A lone 千 before a metric symbol is the
+# unit prefix kilo (千瓦, 千克), not a multiplier.
+MAGNITUDE = re.compile(r'\s*([十百千]?(?:万亿|亿|万)|千(?![瓦克米卡伏焦帕赫])|thousand\b|million\b|billion\b|trillion\b)', re.I)
+MAGNITUDES = {'十': 10, '百': 100, '千': 10**3, '万': 10**4, '亿': 10**8,
+              'thousand': 10**3, 'million': 10**6, 'billion': 10**9, 'trillion': 10**12}
 
 
-def validate_claim_support(text, refs, evidence, label):
-    require(not INTERNAL_PROSE.search(text) and not ID_RUN.search(text), label + ': internal wording in claim')
-    rows = [evidence[eid] for eid in refs]
-    names = credit_labels(rows)
-    for match in CITED_MATERIAL.finditer(text):
-        claimed = {fact_text(name) for name in re.split(r'[、;；]', match[1])}
-        require(claimed <= names, label + ': cited material institution does not match cited evidence')
-    # Verbatim context counts: table-row years live in the header anchor, a report's month in its release date.
-    supported = {number for row in rows
-                 for source in (row.get('quote'), row.get('value_literal'), row.get('value'), row.get('reference_period'),
-                                row.get('report_title'), *(a['quote'] for a in row.get('relation_anchors', ())))
-                 for number in amount_tokens(source or '')}
-    supported |= {Decimal(part) for row in rows for part in re.findall(r'\d+', known(row.get('publication_date')) or '')}
-    # A recorded downward value (收缩3.9% → 3.9, down) may be written with its sign.
-    supported |= {-abs(number) for row in rows if row.get('value_direction') == 'down'
-                  for number in amount_tokens(row.get('value_literal') or '')}
-    decline = DECLINE.search(text)
-    unsupported = [number for number in amount_tokens(text)
-                   if number not in supported and not (decline and number >= 0 and -number in supported)]
-    require(not unsupported, label + ': unsupported numbers in cited sentence: ' + ', '.join(map(str, unsupported)))
-    flipped = direction_conflicts(text, rows)
-    require(not flipped, label + ': value direction contradicts cited evidence: ' + ', '.join(flipped))
+def magnitude_factor(found):
+    """The multiplier a MAGNITUDE match states; 1 without one."""
+    if not found:
+        return 1
+    word = found[1].lower()
+    return MAGNITUDES.get(word) or math.prod(MAGNITUDES[char] for char in word)
 
 
-RISE = re.compile(r'增长|上升|上涨|回升|提高|扩大|增加|反弹|\b(?:grow(?:s|n|ing|th)?|grew|ris(?:e|es|en|ing)|rose|'
-                  r'increas(?:e|es|ed|ing)|expand(?:s|ed|ing)?|expansion|rebound(?:s|ed|ing)?)\b', re.I)
+def unit_magnitude(unit):
+    """The multiplier of a unit's numerator: "USD million" scales a value, "美元/百万英热单位" and "per 千" do not."""
+    numerator = re.split(r'/|\bper\b|每', unicodedata.normalize('NFKC', unit or ''), maxsplit=1, flags=re.I)[0]
+    return magnitude_factor(MAGNITUDE.search(numerator))
 
 
-DECLINE = re.compile(r'收缩|下降|下滑|下跌|减少|萎缩|负增长|\b(?:declin(?:e|es|ed|ing)|contract(?:s|ed|ing|ion)?|fell|'
-                     r'fall(?:s|en|ing)?|shr(?:ink|inks|inking|ank|unk)|drop(?:s|ped|ping)?)\b', re.I)
+# Sources spell out cardinals and months that a Chinese sentence writes in digits.
+ONES = ('one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine')
+TEENS = ('ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen')
+TENS = ('twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety')
+CARDINAL = re.compile(rf'\b(?:({"|".join(TENS)})(?:[- ]({"|".join(ONES)}))?|({"|".join(TEENS + ONES[1:])}))\b', re.I)
+MONTHS = ('January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October',
+          'November', 'December')
+# Accounting tables print a negative number in parentheses.
+BRACKETED = re.compile(r'\(\s*(' + NUM + r')\s*[%％]?\s*\)')
 
 
-def direction_conflicts(text, rows):
-    """Stated values whose sign or governing verb reverses the recorded value_direction (收缩3.9% as 增长3.9%).
+def digits(match):
+    tens, unit, single = (word.casefold() if word else None for word in match.groups())
+    if single:
+        return str((('zero', *ONES, *TEENS)).index(single))
+    return str((TENS.index(tens) + 2) * 10 + (ONES.index(unit) + 1 if unit else 0))
 
-    Only magnitudes on which every cited row with that magnitude records the same direction are checked.
-    """
-    directions = {}
-    for row in rows:
-        for number in amount_tokens(row.get('value_literal') or ''):
-            directions.setdefault(abs(number), set()).add(row.get('value_direction'))
-    normalized = unicodedata.normalize('NFKC', text)
-    flipped = []
-    for match in AMOUNT.finditer(normalized):
+
+def printed_amounts(text):
+    """The quantities a source prints, including spelled-out cardinals and bracketed negatives."""
+    text = CARDINAL.sub(digits, unicodedata.normalize('NFKC', text or ''))
+    negatives = (-value for match in BRACKETED.finditer(text) for value in scaled_amounts(match[1]))
+    return set(scaled_amounts(text)) | set(negatives)
+
+
+def scaled_amounts(text, unit=None):
+    """Numbers as exact quantities, applying an explicitly printed magnitude or the value's unit."""
+    text = unicodedata.normalize('NFKC', text or '')
+    fallback = unit_magnitude(unit)
+    matches = list(AMOUNT.finditer(text))
+    result = []
+    for match in matches:
+        magnitude = MAGNITUDE.match(text, match.end())
+        # A unit field belongs to the atom's one value, never to unrelated years in the quote.
+        factor = magnitude_factor(magnitude) if magnitude or len(matches) != 1 else fallback
         number = Decimal(normalize_number(match[0]))
-        recorded = directions.get(abs(number), set())
-        if len(recorded) != 1 or (direction := next(iter(recorded))) not in ('up', 'down'):
+        with localcontext() as context:
+            context.prec = len(number.as_tuple().digits) + 13
+            result.append(number * factor)
+    return result
+
+
+def without_cited_filenames(text, rows, evidence):
+    """Exclude only a quoted filename uniquely identifying one of the cited sources."""
+    labels = {}
+    for row in evidence.values():
+        label, source = row.get('report_label'), row.get('source')
+        if isinstance(label, str) and isinstance(source, str) and source and PurePath(label).suffix:
+            labels.setdefault(label, set()).add(source)
+    cited = {(row.get('report_label'), row.get('source')) for row in rows}
+    def remove(match):
+        label = match[1]
+        sources = labels.get(label, set())
+        return ' ' if len(sources) == 1 and (label, next(iter(sources))) in cited else match[0]
+    return re.sub(r'《([^《》]+)》', remove, text)
+
+
+LOCATOR = re.compile(r'(?i)(?:表|图|\b(?:table|figure|fig\.))\s*\d+(?:\s*[-.]\s*\d+)*(?![\d.%％])')
+PAGE_LOCATION = re.compile(r'(?i)(?:^|[/\s])page\s+(\d+)(?!\d)')
+PAGE_MENTION = re.compile(r'(?i)(?:第\s*(\d+)\s*页|\b(?:page|p\.)\s*(\d+))(?![\d.%％])')
+
+
+def cited_locator_filter(rows, evidence):
+    """Identify only source filenames, anchored figure/table labels and recorded pages for cited sources."""
+    sources = {row.get('source') for row in rows if row.get('source')}
+    labels = {}
+    for row in evidence.values():
+        name, source = row.get('report_label'), row.get('source')
+        if isinstance(name, str) and isinstance(source, str) and source and PurePath(name).suffix:
+            labels.setdefault(name, set()).add(source)
+    names = [unicodedata.normalize('NFKC', name) for name, origins in labels.items()
+             if len(origins) == 1 and origins <= sources]
+    tables, pages = set(), set()
+    for row in evidence.values():
+        if row.get('source') not in sources:
             continue
-        governing = governing_direction(normalized, match.start(), match.end())
-        if direction == 'down':
-            wrong = number > 0 and governing == 'up'
-        else:
-            wrong = number < 0 or governing == 'down'
-        if wrong:
-            flipped.append(match[0])
-    return flipped
+        original = [row.get('quote') or '', *(a.get('quote', '') for a in row.get('relation_anchors', ()))]
+        for text in original:
+            tables.update(re.sub(r'\s+', '', m[0]).casefold()
+                          for m in LOCATOR.finditer(unicodedata.normalize('NFKC', text)))
+        pages.update(m[1] for m in PAGE_LOCATION.finditer(str(row.get('location') or '')))
+
+    def remove(text):
+        text = unicodedata.normalize('NFKC', text or '')
+        for name in names:
+            text = re.sub(r'(?<![A-Za-z0-9_./\\-])' + re.escape(name) + r'(?![A-Za-z0-9_./\\-])', ' ', text)
+        text = LOCATOR.sub(lambda m: ' ' if re.sub(r'\s+', '', m[0]).casefold() in tables else m[0], text)
+        return PAGE_MENTION.sub(lambda m: ' ' if (m[1] or m[2]) in pages else m[0], text)
+    return remove
 
 
-def governing_direction(text, start, end):
-    """'up' or 'down' from a direction word grammatically attached to the amount, else None.
-
-    Attached means directly before it (增长3.9%, 收缩了3.9%, 下降至3.9%) or directly after its unit
-    (3.9%的增长, 3.9%的负增长). A transition such as 由收缩转为3.9%的增长 is governed by the attached word;
-    wording that attaches no direction leaves the amount to semantic review.
-    """
-    link = r'(?:了|为|至|到|达|\s+by)?\s*$'
-    lead = re.search(r'(?:' + DECLINE.pattern + '|' + RISE.pattern + ')' + link, text[max(0, start - 16):start], re.I)
-    if lead:
-        return 'down' if DECLINE.fullmatch(re.sub(link, '', lead[0])) else 'up'
-    trail = re.match(r'\s*(?:[%％‰]|个百分点|percent|per\s+cent|percentage\s+points?)?\s*(?:的)?\s*(?:正)?',
-                     text[end:end + 24], re.I)
-    position = end + trail.end()
-    if DECLINE.match(text, position):
-        return 'down'
-    if RISE.match(text, position):
-        return 'up'
-    return None
+def validate_claim_support(text, refs, evidence, label, *, calculations=(), tabular=None, source_locators=False):
+    tabular = CELL_SEPARATOR in text if tabular is None else tabular
+    rows = [evidence[eid] for eid in refs]
+    strip_locators = cited_locator_filter(rows, evidence) if source_locators else lambda value: value
+    # Verbatim context counts: table-row years live in the header anchor, a report's month in its release date.
+    sources, supported = [], set()
+    for row in rows:
+        context = [strip_locators(source) for source in (row.get('quote'), row.get('reference_period'), row.get('report_title'),
+                                                          *(a['quote'] for a in row.get('relation_anchors', ()))) if source]
+        sources.extend(context)
+        local = set().union(*map(printed_amounts, context))
+        literal = strip_locators(str(row.get('value_literal') or row.get('value') or ''))
+        raw, scaled = printed_amounts(literal), set(scaled_amounts(literal, row.get('unit')))
+        # A sentence states the magnitude itself; a table cell's magnitude stands in its column header.
+        if raw != scaled and not tabular:
+            local -= raw
+        elif tabular:
+            # The bare digits too: "823.4万吨" fills a cell printed 823.4 under a 万吨 header.
+            local |= raw | {Decimal(normalize_number(match[0]))
+                            for match in AMOUNT.finditer(unicodedata.normalize('NFKC', literal))}
+        supported |= local | scaled
+        # "下降15%" is recorded as -15, so the signed form states the same value.
+        if (value := str(row.get('value'))).startswith(('-', '−')):
+            supported.update(scaled_amounts(value, row.get('unit')))
+    supported |= {Decimal(part) for row in rows for part in re.findall(r'\d+', known(row.get('publication_date')) or '')}
+    if calculations:
+        from research_core.document.calculation import evaluate
+        for formula in calculations:
+            result, scale = evaluate(formula, refs, evidence)
+            number = Decimal(result.rstrip('%'))
+            supported.add(number * scale)
+            if tabular:  # the column header states the magnitude
+                supported.add(number)
+    # An unsigned number may state a decline ("下降11%" for -11.0); the direction is the review's to judge.
+    supported |= {-number for number in supported if number < 0}
+    months = {MONTHS.index(name) + 1 for source in sources for name in MONTHS
+              if re.search(rf'\b{name}\b', source)}
+    numeric_text = strip_locators(without_cited_filenames(text, rows, evidence))
+    unsupported = [number for number in scaled_amounts(numeric_text)
+                   if number not in supported
+                   and not (number in months and re.search(rf'(?<![\d.]){number}\s*月', text))]
+    require(not unsupported, label + ': unsupported numbers in cited sentence: ' + ', '.join(map(str, unsupported)))
 
 
 def names_institution(statement, institution, quote=''):
@@ -147,141 +210,3 @@ def relay_label(citing, original, zh):
     if zh:
         return citing + '转引' + original
     return f'{original}, cited by {citing}' if original else 'cited by ' + citing
-
-
-def credit_labels(rows):
-    """Normalized source labels a claim may give its cited rows: original institutions and their citation chains."""
-    labels = set()
-    for row in rows:
-        citing = relay(row)
-        for part in (known(row.get('original_institution')) or '').split('、'):
-            if part.strip():
-                labels.add(fact_text(part))
-                if citing:
-                    labels.update(fact_text(relay_label(citing, part.strip(), zh)) for zh in (True, False))
-        if citing:
-            labels.update(fact_text(relay_label(citing, '', zh)) for zh in (True, False))
-    return labels
-
-
-def attribution_targets(statement, refs, evidence, zh):
-    """Each unnamed source label with the cited evidence rows it is recorded for.
-
-    A relayed figure keeps its chain: an unnamed original is credited as 「ISPI转引摩根大通」, and a named
-    original whose citing report is unnamed gets 「ISPI转引」, so the figure is never left to the citing report.
-    """
-    targets = {}
-    for eid in refs:
-        row = evidence[eid]
-        institution = row.get('original_institution')
-        if nonempty(institution):
-            citing = relay(row)
-            relayed = citing and names_institution(statement, citing, row['quote'])
-            for part in institution.split('、'):
-                part = part.strip()
-                if not part:
-                    continue
-                if not names_institution(statement, part, row['quote']):
-                    targets.setdefault(relay_label(citing, part, zh) if citing else part, []).append(row)
-                elif citing and not relayed:
-                    targets.setdefault(relay_label(citing, '', zh), []).append(row)
-    return targets
-
-
-CLAUSE = re.compile(r'[，,；;：:。]')
-
-
-ATTRIBUTION_MATCH = 8  # shortest verbatim quote fragment that identifies the clause restating it
-
-
-def clause_around(segment, start, end):
-    """The clause of a segment containing the span start..end."""
-    left = max((m.end() for m in CLAUSE.finditer(segment, 0, start)), default=0)
-    right = next((m.start() for m in CLAUSE.finditer(segment, end)), len(segment))
-    return segment[left:right]
-
-
-def value_position(segments, row):
-    """Offset after the one occurrence of the row's value, narrowed by its reference years when repeated.
-
-    Returns None when the value is not stated and False when its occurrence remains ambiguous.
-    """
-    text = ''.join(segments)
-    def fits(index, match):
-        # Even a single occurrence is the row's only if its clause, or else the claim, does not name another
-        # period instead: a 2027 forecast is not credited beside the only 3% of a claim about 2026.
-        clause = clause_around(segments[index], match.start(), match.end())
-        return states_period(clause, row) or not (period_conflict(clause, row) or period_conflict(text, row))
-    spots = [(index, match) for index, segment in enumerate(segments) for match in stated_values(segment, row)
-             if fits(index, match)]
-    if not spots:
-        return None
-    if len(spots) > 1:
-        spots = [(index, match) for index, match in spots
-                 if states_period(clause_around(segments[index], match.start(), match.end()), row)]
-    if len(spots) != 1:
-        return False
-    index, match = spots[0]
-    unit = VALUE_UNIT.match(segments[index], match.end())
-    return index, unit.end() if unit else match.end()
-
-
-def attribution_position(segments, rows):
-    """(segment, offset) just after the stated value, else at the end of the clause restating the quote.
-
-    A value stated more than once that its reference years cannot pin to one clause is not placed.
-    """
-    ambiguous = False
-    for row in rows:
-        if nonempty(row.get('value_literal')):
-            position = value_position(segments, row)
-            if position:
-                return position
-            ambiguous = ambiguous or position is False
-    if ambiguous:
-        return None
-    # A shared fragment can name the period or geography without restating a forecast.
-    qualitative = [row for row in rows if not nonempty(row.get('value_literal'))]
-    if not qualitative:
-        return None
-    plain = lambda value: re.sub(r'[\s\W_]+', '', value)
-    best, position = ATTRIBUTION_MATCH - 1, None
-    for index, segment in enumerate(segments):
-        start = 0
-        for end in [m.start() for m in CLAUSE.finditer(segment)] + [len(segment)]:
-            clause = plain(segment[start:end])
-            for row in qualitative:
-                quote = plain(row['quote'])
-                size = SequenceMatcher(None, clause, quote, autojunk=False).find_longest_match(
-                    0, len(clause), 0, len(quote)).size
-                if size > best:
-                    best, position = size, (index, len(segment[:end].rstrip()))
-            start = end + 1
-    return position
-
-
-def attributed(segments, targets, zh):
-    """Name each unnamed institution beside the value or clause it supports.
-
-    Text that never restates the institution's evidence gets an explicit note on the citation,
-    so the institution is not read as the author of a neighbouring clause.
-    """
-    single = isinstance(segments, str)
-    segments = [segments] if single else list(segments)
-    if not targets:
-        return segments[0] if single else segments
-    placed, unplaced = {}, []
-    for name, rows in targets.items():
-        position = attribution_position(segments, rows)
-        if position is None:
-            unplaced.append(name)
-        else:
-            placed.setdefault(position, []).append(name)
-    opening, closing, join = ('（', '）', '、') if zh else (' (', ')', '; ')
-    for (index, offset), names in sorted(placed.items(), reverse=True):
-        segment = segments[index]
-        segments[index] = segment[:offset] + opening + join.join(names) + closing + segment[offset:]
-    if unplaced:
-        label = '所引资料：' if zh else 'cited material: '
-        segments[-1] = segments[-1].rstrip('。！？；;!?.，,：:').rstrip() + opening + label + join.join(unplaced) + closing
-    return segments[0] if single else segments

@@ -101,7 +101,7 @@ def synthesis_outline(ctx, path):
         calls.note_reused(generate)
         return outline
     compact = [dict(index=i, **{k: row[k] for k in
-                ("summary", "original_institution", "subjects", "indicator", "reference_period", "value",
+                ("summary", "original_institution", "subjects", "indicator", "geography", "reference_period", "value",
                  "unit", "qualifier", "information_type") if k in row and row[k] is not None})
                for i, row in enumerate(rows)]
     def checked(checkpoint, prompt, data, validate, call=generate):
@@ -121,6 +121,9 @@ def synthesis_outline(ctx, path):
     plan = checked(path.with_name("outline-topics.json"),
         "Plan one coherent pyramid-structured synthesis. Return {title:string,topics:[string]}. "
         "Identify a small set of broad topics that together cover all supplied evidence. "
+        "The task and confirmed research scope describe the question, not proof of the evidence's coverage. "
+        "Do not imply in the title or topics that evidence covers a geography the evidence does not establish; "
+        "use a neutral or explicitly qualified title when its geography is unknown. "
         "Use short noun phrases for titles, ideally at most 18 Chinese characters or 8 English words. "
         "Put conclusions in the body. "
         "Combine related indicators and institutions into broader themes; subordinate headings are written within sections. "
@@ -182,20 +185,48 @@ def synthesis_outline(ctx, path):
     return outline
 
 
-def assemble_sections(outline, sections):
+def assemble_sections(outline, sections, evidence=None):
     """Merge reviewed source blocks; derive final numbering only at compilation."""
     draft = dict(title=outline["title"], blocks=[], abstract=[], important_evidence=[],
                  omissions={}, limitations=[])
-    dispositions, mapping, summaries = {}, {}, []
+    dispositions, mapping, summaries, owners = {}, {}, [], set()
     previous_title = None
     for index, section in enumerate(sections):
         candidate, part = section["candidate"], section["draft"]
         # The host supplies the section title; a model or review revision cannot rename it.
         title = (outline["sections"][index]["title"]
                  if index < len(outline["sections"]) else part["title"])
-        if dispositions.keys() & candidate["dispositions"].keys():
-            raise ValueError("分节证据重复")
-        dispositions.update(candidate["dispositions"])
+        borrowed = set(section.get('borrowed_evidence', ()))
+        if not borrowed <= candidate['dispositions'].keys():
+            raise ValueError('借用证据不在本节证据记录中')
+        if borrowed:
+            if evidence is None:
+                raise ValueError('借用证据缺少来源记录')
+            sources = {evidence[eid]['source'] for eid in candidate['dispositions'].keys() - borrowed
+                       if eid in evidence}
+            for eid in borrowed:
+                row = evidence.get(eid)
+                if (not row or row['source'] not in sources
+                        or not (row.get('relevance') == 'necessary_context'
+                                or row.get('relevance') == 'direct' and row.get('value') is None)):
+                    raise ValueError('借用证据不属于本节同源必要上下文')
+        overlap = dispositions.keys() & candidate["dispositions"].keys()
+        for eid in overlap:
+            row = evidence.get(eid) if evidence is not None else None
+            if not row or not (row.get('relevance') == 'necessary_context'
+                               or row.get('relevance') == 'direct' and row.get('value') is None) or (
+                    eid in owners and eid not in borrowed):
+                raise ValueError("分节证据重复")
+        for eid, decision in candidate['dispositions'].items():
+            if eid not in dispositions:
+                dispositions[eid] = dict(decision)
+            else:
+                prior = dispositions[eid]
+                important = prior['important'] or decision['important']
+                if decision['status'] == 'included' and prior['status'] != 'included':
+                    dispositions[eid] = dict(decision)
+                dispositions[eid]['important'] = important
+        owners.update(candidate['dispositions'].keys() - borrowed)
         draft["important_evidence"].extend(part["important_evidence"])
         draft["omissions"].update(part["omissions"])
         draft["limitations"].extend(text.replace("本节", f"「{title}」一节") for text in part["limitations"])

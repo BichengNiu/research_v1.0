@@ -17,6 +17,7 @@ from research_core import common
 from research_core import document
 from research_app.stages.synthesis import pipeline as pipeline_mod
 from research_app.stages.synthesis import collaboration as collaboration_mod
+from research_app.stages.synthesis import wire as wire_mod
 from research_app import calls as calls_mod, projects as projects_mod
 
 GOLDEN = Path(__file__).parent / "fixtures/checkpoint_identity.json"
@@ -57,6 +58,31 @@ def checkpoints(root):
 
 
 class CheckpointIdentity(unittest.TestCase):
+    def test_patch_protocol_invalidates_review_without_rebuilding_sections(self):
+        with TemporaryDirectory() as first, TemporaryDirectory() as second:
+            original, _, _, _ = checkpoints(Path(first))
+            with patch.object(collaboration_mod, 'SYNTHESIS_PATCH_PROTOCOL', 'sentence-patch-next'):
+                changed, _, _, _ = checkpoints(Path(second))
+        def sections(records):
+            return {name: value for name, value in records.items()
+                    if name.startswith('synthesis/section-')}
+        self.assertEqual(sections(original), sections(changed))
+        self.assertNotEqual({name for name in original if name.startswith('synthesis/review-unit-')},
+                            {name for name in changed if name.startswith('synthesis/review-unit-')})
+
+    def test_review_evidence_protocol_only_invalidates_review_and_global(self):
+        with TemporaryDirectory() as first, TemporaryDirectory() as second:
+            original, _, _, _ = checkpoints(Path(first))
+            with patch.object(wire_mod, "REVIEW_EVIDENCE_PROTOCOL", "review-evidence-pool-next"):
+                changed, _, _, _ = checkpoints(Path(second))
+        def unaffected(records):
+            return {name: value for name, value in records.items()
+                    if not name.startswith("synthesis/review-unit-") and name != "synthesis/global-issues.json"}
+        self.assertEqual(unaffected(original), unaffected(changed))
+        self.assertNotEqual(original["synthesis/global-issues.json"], changed["synthesis/global-issues.json"])
+        self.assertNotEqual({name for name in original if name.startswith("synthesis/review-unit-")},
+                            {name for name in changed if name.startswith("synthesis/review-unit-")})
+
     def test_strict_replay_and_model_identity_miss(self):
         with TemporaryDirectory() as temp:
             folder = synthesis.project(Path(temp) / "project")
@@ -97,5 +123,20 @@ class CheckpointIdentity(unittest.TestCase):
             "c7df9355190fdebb29066dc195c1ff394529d70acd74e7fba2b0982089122a59": "c89131c42a8540b5da6acb1d663a03cdb56dcd3c7be188e30f17a53317b53df6",
             "9306487b65995f5a8daed255baabd3ffea8013865a297bde4250d014ccc2954f": "904c985f4e2e4ad1cf94480878c45a71ff6dfd067d605f84bb59c2835a78a090",
             "7a9da37cfd7ee180ece91deea61af5a85c279567e66aae0cddb457127248a522": "c081abe098e6d2705064bb30672ef0ec89c41f78c40586d9f146c231db2b5808",
+            "56a95c834d1feee428bc6c16e9ca58494966cb5628d7b47869ba02b2f425508d": "1d28021dfaa4e14fc0a5ae609e03b38b2034a50ffa5ba6dda65d568b5df39047",
         }
-        self.assertEqual(digest, hashes[collaboration_mod._PROTOCOL])
+        synthesis_hashes = {
+            ("56a95c834d1feee428bc6c16e9ca58494966cb5628d7b47869ba02b2f425508d", "sentence-patch-3"):
+                "d57e5c6cc35049f760124239bf5dc1f28c84950124340e70797cfaeae6e2beeb",
+            ("56a95c834d1feee428bc6c16e9ca58494966cb5628d7b47869ba02b2f425508d", "sentence-patch-4"):
+                "f45f65c59a55dd451a8cac95187ee8e6ba4b9ccc5e267036ad4d78a9891933db",
+            ("56a95c834d1feee428bc6c16e9ca58494966cb5628d7b47869ba02b2f425508d", "sentence-patch-5"):
+                "15edb815da889569c0502ec815574b21cef208ceeb9d0707864bbae9679b1cd6",
+            ("56a95c834d1feee428bc6c16e9ca58494966cb5628d7b47869ba02b2f425508d", "sentence-patch-6"):
+                "d31b8df8583dbbe32f434adfc3ec92b2d1b34e79098a481d4be4ac15f967ccae",
+            ("56a95c834d1feee428bc6c16e9ca58494966cb5628d7b47869ba02b2f425508d", "sentence-patch-7"):
+                "baba97e5e9cbfbfbb220dbabc0717aaab85460955ab4d3db9d43c3a611b491f7",
+        }
+        self.assertIn(collaboration_mod._PROTOCOL, hashes)
+        self.assertEqual(digest, synthesis_hashes[(collaboration_mod._PROTOCOL,
+                                                  collaboration_mod.SYNTHESIS_PATCH_PROTOCOL)])

@@ -1,10 +1,8 @@
 """Document review: reconciliation of review findings with the draft and reader-facing finding text."""
 import re
 
-from research_core.common import key, load_record, nonempty
+from research_core.common import key, load_record
 from research_core.document.syntax import EID, ID_RUN, OMISSION_PREFIX, UNIT_PREFIX, strings
-from research_core.document.values import known, period_conflict
-from research_core.document.attribution import INTERNAL_PROSE, clause_around
 
 
 REVIEW_PREFIX = 'AI 复核未决，待研究者复核：'
@@ -16,90 +14,20 @@ TRACKED_FINDING = '【意见 '
 REVIEW_DISCLOSURE = 'reconciled'
 
 
-ABSENCE = re.compile(r'(?:未提供|缺少|缺乏|没有)([^。；;]{2,90}?)(?:的)?(?:直接)?(?P<kind>数据|证据)')
-
-
-# Evidence that itself reports the gap (资本充足率数据尚未公布) does not supply what is missing.
-UNAVAILABLE = re.compile(r'未公布|尚未(?:公布|发布|披露)|未披露|未发布|没有(?:公布|数据)|缺乏数据|无法获得|不可得')
-
-
-MISSING_ASSERTION = re.compile(r'重要遗漏|遗漏清单|漏掉|正文(?:没有|未列出|未纳入)')
-
-
-# A rejected revision names the evidence it would have dropped; once the kept body cites all of it, the notice is stale.
-REVISION_LOST_EVIDENCE = 'The revision removed important evidence that the accepted body included'
-
 
 def without_resolved_losses(limitations, dispositions):
-    """Reader-facing limitations minus lost-evidence notices whose evidence the body now includes (storage is unchanged)."""
-    def resolved(text):
-        refs = set(re.findall(EID, text))
-        return (REVISION_LOST_EVIDENCE in text and bool(refs)
-                and all(dispositions.get(eid, {}).get('status') == 'included' for eid in refs))
-    return [text for text in limitations if not resolved(text)]
+    return list(limitations)
 
 
 def without_internal(text):
-    """Drop only the sentences that carry internal wording; an empty result means nothing reader-facing is left."""
-    if text.startswith(REVIEW_PREFIX + TRACKED_FINDING) or not INTERNAL_PROSE.search(text):
-        return text
-    # Zero-width cuts keep each English sentence's leading space, so dropping one keeps the others spaced.
-    return ''.join(sentence for sentence in re.split(r'(?<=[。！？])|(?<=[.!?])(?=\s)', text)
-                   if sentence and not INTERNAL_PROSE.search(sentence)).strip()
-
-
-def supplies(row, topic, kind):
-    """The covered row answers a disclosed gap: any finding on the topic for missing evidence, but for
-    missing data a figure bound to that topic, by its indicator or by the quote clause stating the value."""
-    if kind != '数据':
-        return topic in row['summary'] or topic in row['quote']
-    literal = row.get('value_literal')
-    # A qualitative cell (小幅增长) keeps its literal but has no validated number to supply.
-    if not nonempty(literal) or row.get('value') is None:
-        return False
-    if indicator := known(row.get('indicator')):
-        return topic in indicator
-    # The atom's own anchor picks the occurrence; without a verifiable anchor the gap stays disclosed.
-    if not (isinstance(row.get('value_start'), int) and isinstance(row.get('quote_start'), int)):
-        return False
-    at = row['value_start'] - row['quote_start']
-    if row['quote'][at:at + len(literal)] != literal:
-        return False
-    return topic in clause_around(row['quote'], at, at + len(literal))
+    return re.sub(r'\bE[0-9a-f]{6,24}\b|@E\d+\b|\bevidence_ids\b', '', text, flags=re.I).strip()
 
 
 def reconcile_review(limitations, review, covered, evidence):
-    """Derive current advisory findings from the same disclosures the review page reads."""
-    kept, unresolved = [], []
-    for text in strings(limitations, 'limitations', allow_empty=True):
-        # A doubted-unit notice quotes the source verbatim; it is never reworded or dropped here.
-        if text.startswith(tuple(UNIT_PREFIX.values())):
-            kept.append(text)
-            continue
-        if not (text := without_internal(text)):
-            continue
-        if text.startswith(REVIEW_PREFIX):
-            finding = text.removeprefix(REVIEW_PREFIX)
-            if not finding.startswith(TRACKED_FINDING) and MISSING_ASSERTION.search(finding):
-                # The identified omission precedes any comparison with what was already in the body.
-                omission = re.split(r'[；;。]|虽然|但正文', finding, maxsplit=1)[0]
-                refs = set(re.findall(EID, omission))
-                if not refs:
-                    refs = set(re.findall(EID, finding))
-                if refs and refs <= covered:
-                    continue
-            unresolved.append(finding)
-        elif not text.startswith(tuple(OMISSION_PREFIX.values())) and (gap := ABSENCE.search(text)):
-            subject = re.sub(r'^[\d年月—–至\s-]+|(?:的)?(?:风险|直接)$', '', gap[1])
-            topics = [word for word in re.split(r'[、和与及]', subject) if len(word) >= 2]
-            relevant = [row for eid, row in evidence.items()
-                        if eid in covered and row.get('relevance') in {'direct', 'necessary_context'}
-                        and not period_conflict(gap[1], row)
-                        and not UNAVAILABLE.search(row['summary'] + row['quote'])]
-            if topics and all(any(supplies(row, topic, gap['kind']) for row in relevant) for topic in topics):
-                continue
-        kept.append(text)
-    return list(dict.fromkeys(kept)), {**review, 'unresolved': list(dict.fromkeys(unresolved))}
+    """Preserve disclosures and mirror open findings into the review record."""
+    kept = strings(limitations, 'limitations', allow_empty=True)
+    unresolved = [text.removeprefix(REVIEW_PREFIX) for text in kept if text.startswith(REVIEW_PREFIX)]
+    return list(kept), {**review, 'unresolved': unresolved}
 
 
 # Schema words and reviewer IDs that AI review notes borrow from the synthesis contract.
@@ -139,19 +67,6 @@ PRESCRIPTION = re.compile(r'^(?:应当?|建议|需要|需|须|宜|请|可改为|
 
 # A trailing repair clause: "…，属口径矛盾，应统一为…" keeps the defect and drops the instruction.
 PRESCRIPTION_CLAUSE = re.compile(r'[，；,;]\s*(?:应当?|建议|需要|需|须|宜|请|可改为|改为)')
-
-
-# Reader-facing limitation topics, matched in order; unmatched limitations are data gaps.
-LIMITATION_TOPICS = (
-    (re.compile(r'^(?:本节|本稿|本文|本报告|本综合|「[^」]+」一节)(?:仅|只)|仅依据|冻结(?:的)?(?:资料|材料)|only the supplied|frozen', re.I),
-     ('范围说明', 'Scope')),
-    (re.compile(r'口径|可比|比较|合并|平均|排序|换算|裁决|并列|compar|averag|combin', re.I),
-     ('口径与可比性', 'Comparability')),
-    (re.compile(r'年份|时点|期间|月度|季度|发布时间|日期|未标明|未注明|period|date|year', re.I),
-     ('时间与期间', 'Periods and dates')),
-    (re.compile(r'转引|署名|作者|归属|引文|节选|attribut|quot', re.I),
-     ('来源与归属', 'Sources and attribution')),
-)
 
 
 OTHER_TOPIC = ('数据缺口与不确定性', 'Data gaps and uncertainty')
@@ -340,16 +255,13 @@ def limitation_groups(limitations, notices, locate, zh, positions=None):
         elif text.startswith(OMISSION_PREFIX[zh]):
             topic, text = OMITTED_TOPIC, text[len(OMISSION_PREFIX[zh]):]
         elif is_review:
-            topic, text = REVIEW_TOPIC, finding_text(text[len(REVIEW_PREFIX):])
+            topic, text = REVIEW_TOPIC, text[len(REVIEW_PREFIX):]
         else:
-            topic = next((labels for pattern, labels in LIMITATION_TOPICS if pattern.search(text)), OTHER_TOPIC)
-        if zh and (is_review or '保留原稿：' in text or '已保留复核前原稿：' in text):
-            text = review_notice(text, positions)
+            topic = OTHER_TOPIC
         text = located(text, locate)
         groups.setdefault(topic, []).append(text if text.endswith(('。', '！', '？', '.', '!', '?'))
                                             else text + ('。' if zh else '.'))
     if notices:
         groups[PROCESS_TOPIC] = list(notices)
-    order = [UNIT_TOPIC] + [labels for _, labels in LIMITATION_TOPICS] + [OTHER_TOPIC, OMITTED_TOPIC, REVIEW_TOPIC,
-                                                                          PROCESS_TOPIC]
-    return [dict(topic=topic[language], items=list(dict.fromkeys(groups[topic]))) for topic in order if topic in groups]
+    order = [UNIT_TOPIC, OTHER_TOPIC, OMITTED_TOPIC, REVIEW_TOPIC, PROCESS_TOPIC]
+    return [dict(topic=topic[language], items=groups[topic]) for topic in order if topic in groups]
