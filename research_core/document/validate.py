@@ -39,7 +39,7 @@ def validate_candidate(candidate, document, evidence, task, *, body_only=False, 
         if 'evidence_ids' in note:
             refs = ids(note['evidence_ids'], EID, 'note evidence')
             require(refs <= evidence.keys(), 'unknown note evidence')
-            validate_claim_support(unit_statement(note['text']), refs, evidence, note['id'])
+            validate_claim_support(unit_statement(note['text']), refs, evidence, note['id'], source_locators=True)
             for eid in refs:
                 reverse[eid].add('note:' + note['id'])
     dispositions = candidate['dispositions']

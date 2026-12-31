@@ -100,17 +100,52 @@ def without_cited_filenames(text, rows, evidence):
     return re.sub(r'《([^《》]+)》', remove, text)
 
 
-def validate_claim_support(text, refs, evidence, label, *, calculations=(), tabular=None):
+LOCATOR = re.compile(r'(?i)(?:表|图|\b(?:table|figure|fig\.))\s*\d+(?:\s*[-.]\s*\d+)*(?![\d.%％])')
+PAGE_LOCATION = re.compile(r'(?i)(?:^|[/\s])page\s+(\d+)(?!\d)')
+PAGE_MENTION = re.compile(r'(?i)(?:第\s*(\d+)\s*页|\b(?:page|p\.)\s*(\d+))(?![\d.%％])')
+
+
+def cited_locator_filter(rows, evidence):
+    """Identify only source filenames, anchored figure/table labels and recorded pages for cited sources."""
+    sources = {row.get('source') for row in rows if row.get('source')}
+    labels = {}
+    for row in evidence.values():
+        name, source = row.get('report_label'), row.get('source')
+        if isinstance(name, str) and isinstance(source, str) and source and PurePath(name).suffix:
+            labels.setdefault(name, set()).add(source)
+    names = [unicodedata.normalize('NFKC', name) for name, origins in labels.items()
+             if len(origins) == 1 and origins <= sources]
+    tables, pages = set(), set()
+    for row in evidence.values():
+        if row.get('source') not in sources:
+            continue
+        original = [row.get('quote') or '', *(a.get('quote', '') for a in row.get('relation_anchors', ()))]
+        for text in original:
+            tables.update(re.sub(r'\s+', '', m[0]).casefold()
+                          for m in LOCATOR.finditer(unicodedata.normalize('NFKC', text)))
+        pages.update(m[1] for m in PAGE_LOCATION.finditer(str(row.get('location') or '')))
+
+    def remove(text):
+        text = unicodedata.normalize('NFKC', text or '')
+        for name in names:
+            text = re.sub(r'(?<![A-Za-z0-9_./\\-])' + re.escape(name) + r'(?![A-Za-z0-9_./\\-])', ' ', text)
+        text = LOCATOR.sub(lambda m: ' ' if re.sub(r'\s+', '', m[0]).casefold() in tables else m[0], text)
+        return PAGE_MENTION.sub(lambda m: ' ' if (m[1] or m[2]) in pages else m[0], text)
+    return remove
+
+
+def validate_claim_support(text, refs, evidence, label, *, calculations=(), tabular=None, source_locators=False):
     tabular = CELL_SEPARATOR in text if tabular is None else tabular
     rows = [evidence[eid] for eid in refs]
+    strip_locators = cited_locator_filter(rows, evidence) if source_locators else lambda value: value
     # Verbatim context counts: table-row years live in the header anchor, a report's month in its release date.
     sources, supported = [], set()
     for row in rows:
-        context = [source for source in (row.get('quote'), row.get('reference_period'), row.get('report_title'),
-                                         *(a['quote'] for a in row.get('relation_anchors', ()))) if source]
+        context = [strip_locators(source) for source in (row.get('quote'), row.get('reference_period'), row.get('report_title'),
+                                                          *(a['quote'] for a in row.get('relation_anchors', ()))) if source]
         sources.extend(context)
         local = set().union(*map(printed_amounts, context))
-        literal = str(row.get('value_literal') or row.get('value') or '')
+        literal = strip_locators(str(row.get('value_literal') or row.get('value') or ''))
         raw, scaled = printed_amounts(literal), set(scaled_amounts(literal, row.get('unit')))
         # A sentence states the magnitude itself; a table cell's magnitude stands in its column header.
         if raw != scaled and not tabular:
@@ -136,7 +171,7 @@ def validate_claim_support(text, refs, evidence, label, *, calculations=(), tabu
     supported |= {-number for number in supported if number < 0}
     months = {MONTHS.index(name) + 1 for source in sources for name in MONTHS
               if re.search(rf'\b{name}\b', source)}
-    numeric_text = without_cited_filenames(text, rows, evidence)
+    numeric_text = strip_locators(without_cited_filenames(text, rows, evidence))
     unsupported = [number for number in scaled_amounts(numeric_text)
                    if number not in supported
                    and not (number in months and re.search(rf'(?<![\d.]){number}\s*月', text))]

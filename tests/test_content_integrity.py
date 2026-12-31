@@ -83,6 +83,76 @@ class CitedFilenames(unittest.TestCase):
                 validate_claim_support('《05-report.xlsx》显示供给量为12 GWh', refs, evidence, 'claim')
 
 
+class CitedNoteLocators(unittest.TestCase):
+    def setUp(self):
+        self.source = 'sources/report.pdf'
+        self.note = dict(row('本年报的部分合计误差未作调整', '', ''), source=self.source,
+                         report_label='04-report.pdf', location='page 2/block 24')
+        self.table = dict(row('投资额为12亿元', '12', '亿元'), source=self.source,
+                          report_label='04-report.pdf', location='page 8/table 1/row 1',
+                          relation_anchors=[dict(quote='表6-1  投资情况')])
+        self.evidence = {'note': self.note, 'table': self.table}
+
+    def check(self, text, refs=('note',)):
+        validate_claim_support(text, refs, self.evidence, 'note', source_locators=True)
+
+    def test_cited_filename_and_verified_table_and_page_are_locators(self):
+        self.check('资料来源：04-report.pdf，表6-1、第8页。部分合计误差未作调整。')
+        self.check('资料来源：《04-report.pdf》，表 6-1，page 8。部分合计误差未作调整。')
+        self.check('资料来源：04-report.pdf，表6-1，p. 8。部分合计误差未作调整。')
+        with self.assertRaisesRegex(ValueError, 'unsupported numbers'):
+            validate_claim_support('资料来源：04-report.pdf，表6-1。', ['note'], self.evidence, 'claim')
+
+    def test_recorded_table_note_with_anchored_original_explanation(self):
+        source = 'sources/recorded.pdf'
+        filename = '04-emission-survey-annual-report.pdf'
+        explanation = dict(row('③本年报中，部分数据合计数或占比数由于小数位取舍不同而产生的计算误差，均未作机械调整，下同。', '', ''),
+                           source=source, report_label=filename, location='page 2/block 24')
+        table = dict(row('投资额/亿元,8406.5,5314.8,505.4,2586.4', '5314.8', '亿元'),
+                     source=source, report_label=filename, location='page 8/table 1/row 1',
+                     relation_anchors=[dict(quote='表6-1  2025 年全国环境污染治理投资情况')])
+        text = ('资料来源：04-emission-survey-annual-report.pdf，表6-1及相应正文。'
+                '原年报说明，部分合计数或占比数因小数位取舍产生的计算误差未作机械调整，下列各表同。')
+        validate_claim_support(text, ['note'], {'note': explanation, 'table': table}, 'note', source_locators=True)
+
+    def test_locator_numbers_neither_hide_nor_support_a_fact(self):
+        for value in ('4', '6', '1', '8', '99.9', '6.5'):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'unsupported numbers'):
+                self.check(f'资料来源：04-report.pdf，表6-1，第8页。另有{value}亿元。')
+        with self.assertRaisesRegex(ValueError, 'unsupported numbers.*6'):
+            self.check('资料来源：04-report.pdf，表6-1。占比为6%。')
+        # The table label is also present in an anchor of the cited evidence: its digits still are not data.
+        with self.assertRaisesRegex(ValueError, 'unsupported numbers.*6'):
+            self.check('资料来源：04-report.pdf，表6-1。另有6亿元。', ('table',))
+        self.check('资料来源：04-report.pdf，表6-1。投资额为12亿元。', ('table',))
+        self.table['value_literal'] = '表6-1'
+        with self.assertRaisesRegex(ValueError, 'unsupported numbers.*6'):
+            self.check('资料来源：04-report.pdf，表6-1。另有6亿元。', ('table',))
+
+    def test_unverified_or_ambiguous_locators_are_not_discarded(self):
+        for text in ('资料来源：05-report.pdf。', '资料来源：04-report.pdf，表9-9。',
+                     '资料来源：04-report.pdf，第99页。'):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, 'unsupported numbers'):
+                self.check(text)
+        self.evidence['other'] = dict(self.table, source='sources/other.pdf')
+        with self.assertRaisesRegex(ValueError, 'unsupported numbers.*4'):
+            self.check('资料来源：04-report.pdf。部分合计误差未作调整。')
+
+    def test_other_source_table_and_page_are_not_treated_as_cited_locators(self):
+        self.evidence['other'] = dict(self.table, source='sources/other.pdf', report_label='other.pdf',
+                                      location='page 99/table 1',
+                                      relation_anchors=[dict(quote='表9-9 别的资料')])
+        for text in ('表9-9的说明', '第99页的说明'):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, 'unsupported numbers'):
+                self.check(text)
+
+    def test_english_locator_is_not_a_suffix_of_an_ordinary_word(self):
+        self.table['relation_anchors'] = [dict(quote='Table 6 Investment')]
+        self.check('See Table 6 for the explanation.')
+        with self.assertRaisesRegex(ValueError, 'unsupported numbers.*6'):
+            self.check('vegetable 6 tonnes')
+
+
 class CalculationMagnitudes(unittest.TestCase):
     def evidence(self, first, second, unit):
         return {A: row(first, first, unit), B: row(second, second, unit)}

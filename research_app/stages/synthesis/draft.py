@@ -89,7 +89,7 @@ def table_note_error(block, evidence):
         refs = ids(block['note_evidence_ids'], document.EID, 'note evidence')
         if not refs <= evidence.keys():
             raise ValueError('unknown note evidence')
-        document.validate_claim_support(unit_statement(block['note']), refs, evidence, 'note')
+        document.validate_claim_support(unit_statement(block['note']), refs, evidence, 'note', source_locators=True)
     except (ValueError, KeyError, TypeError) as exc:
         return str(exc)
     return None
