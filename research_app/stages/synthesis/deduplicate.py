@@ -131,7 +131,11 @@ def read_verdicts(response, count):
     if any(not isinstance(row, dict) or row.get('pair') not in range(1, count + 1)
            or row.get('verdict') not in VERDICTS for row in rows):
         raise ValueError('each verdict must be {pair, verdict} with a supplied pair number and a listed verdict')
-    return [[row['pair'], row['verdict']] for row in rows]
+    given = {}
+    for row in rows:
+        pair, verdict = row['pair'], row['verdict']
+        given[pair] = verdict if given.get(pair, verdict) == verdict else 'uncertain'
+    return [[pair, verdict] for pair, verdict in given.items()]
 
 
 def judge(ctx, found, pairs, *, prompt=None):
@@ -142,19 +146,20 @@ def judge(ctx, found, pairs, *, prompt=None):
         if request_size(prompt, payload) > synthesis_contracts_mod.SYNTHESIS_INPUT_BYTES:
             verdicts.extend(['oversized'] * len(batch))
             continue
-        identity = common.key([prompt, payload])
+        identity = common.key([prompt, payload, getattr(ctx.generate, 'execution_identity', None)])
 
         def compute():
             try:
                 _, rows = calls.checked_call(
                     ctx.generate, prompt, payload, lambda response: read_verdicts(response, len(batch)),
-                    attempts=3, error_prefix='删重判断校验失败：',
+                    attempts=3, error_prefix='删重判断校验失败：', complete=lambda rows: len(rows) == len(batch),
                     reject=lambda response, exc: draft_mod.save_rejected(ctx.root, 'duplicate', response, exc))
             except (host.ModelTransportError, host.OutputTruncated):
                 raise
             except ValueError:
                 rows = []  # every pair stays and is recorded as uncertain
-            return dict(identity=identity, verdicts=rows), rows
+            # Only a complete judgement is saved; a failed or partial one is asked again on the next run.
+            return (dict(identity=identity, verdicts=rows) if len(rows) == len(batch) else None), rows
 
         rows = calls.cached(ctx.root / f'duplicate-{identity[:16]}.json', compute,
                             read=lambda record: record['verdicts'], reused=ctx.generate)

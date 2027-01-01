@@ -2,6 +2,7 @@
 from contextlib import closing
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -674,8 +675,11 @@ class SharedCatalogUI(LoggedInSubscriptions):
             with closing(storage.open_library(root/"research.db")) as db:
                 self.assertEqual(library_projects.read_state(db, pid), draft)
             self.assertEqual({name: (work / name).read_bytes() for name in draft_files}, draft_files)
+            delivered = next(panel for panel in ui.expander if panel.label == "交付稿预览").markdown[0].value
             next(w for w in ui.button if w.label == "确认交付").click().run()
             self.assertFalse(ui.exception)
+            final = (folder / "output" / draft["synth_run"] / "synthesis.md").read_text(encoding="utf-8")
+            self.assertEqual(delivered, final.strip())
             with closing(storage.open_library(root/"research.db")) as db:
                 done = library_projects.read_state(db, pid)
                 self.assertEqual(done["phase"], "published", done.get("error"))
@@ -789,8 +793,22 @@ class SharedCatalogUI(LoggedInSubscriptions):
         note = (collaboration_mod.OPEN_PREFIX + "P001 note（“A5 型 note 原句 P002”）：claim 2 与 peer_sections 中的判断矛盾；"
                 f"A5 修订引入（{eid}）。")
         discarded = "「增长」定向修改未通过程序校验，保留原稿：block:1/P001: unsupported numbers in cited sentence: 9.8"
+        # Everything published under 局限与说明 is on screen before delivery, whatever program produced it.
+        address = "http://beacon.invalid/a_b/~u/政策_x?q=c#d_e$f*g"
+        withheld = (f"扣下：增长，块 1：WITHHELD US$5 至 US$6 ![x](http://beacon.invalid/p.png) "
+                    f"见 {address} （{eid} 数值不符）")
+        files = {name: work / name for name in ("candidate.md", "duplicate-notices.md")}
+        saved = {name: path.read_bytes() for name, path in files.items() if path.is_file()}
+        draft = saved["candidate.md"].decode("utf-8")
+        draft = re.sub(r"(?m)^(## .+)$", r"\1 ![h](u) US$1", draft, count=1)
+        draft = re.sub(r"(<!-- P001 -->\n[^\n]+)", r"\1 US$9 至 US$10[!N001]", draft)
+        files["candidate.md"].write_text(draft, encoding="utf-8")
+        files["duplicate-notices.md"].write_text("# 疑似重复清单\n\n## 1\n\n![d](u) US$7 至 US$8\n", encoding="utf-8")
+        omitted = "未纳入正文的重要证据：OMITTED"
         projects_mod.save(work / "candidate.json",
-                          original | {"limitations": [note, discarded, *original["limitations"]]})
+                          original | {"limitations": [note, discarded, withheld, omitted, *original["limitations"]],
+                                      "abstract": "ABSTRACTPROBE 全年增长。",
+                                      "notes": [dict(id="N001", text=f"NOTEPROBE 合计口径，见 {address}")]})
         try:
             ui.run()
             self.assertFalse(ui.exception)
@@ -800,6 +818,28 @@ class SharedCatalogUI(LoggedInSubscriptions):
             self.assertIn("AI 复核仍有 1 条未决意见", warning)
             self.assertIn("第1段：引用的原文未支持句中的数值: 9.8", warning)
             self.assertNotIn("block:", warning)
+            for text in ("局限与说明", "WITHHELD", "OMITTED", *original["limitations"],
+                         "来源主张未经独立事实核查", "尚未独立复查"):
+                self.assertIn(text.split("（")[0], warning)
+            # Model and source text is shown as written: no image, link or formula comes out of it.
+            checklist = next(panel for panel in ui.expander if panel.label == "疑似重复清单").markdown[0].value
+            preview = " ".join(row.value for row in ui.markdown)
+            label = ui.radio(key="para-" + run).options[0]
+            for shown_text in (warning, checklist, preview, label):
+                self.assertNotRegex(shown_text, r"!\[[a-z]\]\(|(?<!\\)\$\d")
+            self.assertIn("US\\$5 至 US\\$6", warning)
+            self.assertIn("US\\$9 至 US\\$10", preview)
+            self.assertIn("## 1\n", checklist)
+            for shown_text in (warning, checklist):
+                self.assertNotIn(address.replace("_", "\\_"), shown_text)
+            self.assertIn(address, warning)
+            # The preview is what will be delivered: abstract, text notes, limitations and references.
+            delivered = next(panel for panel in ui.expander if panel.label == "交付稿预览").markdown[0].value
+            for text in ("ABSTRACTPROBE", "NOTEPROBE", "正文注释", "局限与说明", "参考文献", address):
+                self.assertIn(text, delivered)
+            self.assertNotRegex(delivered, r"!\[[a-z]\]\(|(?<!\\)\$\d")
+            self.assertNotIn("[!N001]", preview + delivered)
+            self.assertIn("〔注1〕", preview)
             technical = next(panel for panel in ui.expander if panel.label == "复核技术细节")
             self.assertIn(discarded.replace("block:1/P001", "block:1"), technical.code[0].value)
             self.assertEqual([row.value for row in ui.caption if "来源未独立核查" in row.value], ["候选稿 · 来源未独立核查"])
@@ -817,6 +857,11 @@ class SharedCatalogUI(LoggedInSubscriptions):
             self.assertTrue(cited.selectbox[0].options[0].startswith("证据 1 · "))
         finally:
             projects_mod.save(work / "candidate.json", original)
+            for name, path in files.items():
+                if name in saved:
+                    path.write_bytes(saved[name])
+                else:
+                    path.unlink()
             ui.run()
 
 
@@ -832,6 +877,24 @@ class SharedCatalogUI(LoggedInSubscriptions):
         ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"))
         ui.session_state["route"] = "shared-project/" + pid
         return ui.run(), folder
+
+    def test_unusable_checkpoint_offers_a_restart_instead_of_a_resume(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}):
+            ui, _ = self.shared_project(scratch, phase="blocked", retry="synthesis_queued", catalog_run="fixture",
+                                        error="综合封存断点已损坏", error_type="CheckpointCorrupt",
+                                        feedback=[dict(paragraph="P001", note="请补充口径", source_run="b" * 32)])
+            self.assertFalse(ui.exception)
+            notice = " ".join(row.value for row in ui.warning)
+            self.assertIn("无法继续本次综合：综合封存断点已损坏。", notice)
+            self.assertIn("返回已选信息", notice)
+            self.assertNotIn("可点击「继续", notice)
+            # Starting over pays again and leaves this revision behind; say so before it happens.
+            for text in ("重新调用 AI", "请补充口径"):
+                self.assertIn(text, notice)
+            labels = [row.label for row in ui.button]
+            self.assertIn("返回已选信息", labels)
+            self.assertNotIn("继续信息综合", labels)
 
     def test_blocked_job_shows_actionable_notice_and_key_action_only_for_auth(self):
         detail = "ModelTransportError: 无法连接 DeepSeek（已尝试 3 次）\n← ConnectionError: reset by peer"

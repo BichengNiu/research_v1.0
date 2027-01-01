@@ -1,5 +1,6 @@
 """Duplicate findings are recorded while both original sentences stay in the draft."""
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -188,7 +189,25 @@ class RevisionDeletionTests(unittest.TestCase):
         self.assertEqual(candidate['dispositions'][ids[1]]['status'], 'included')
         self.assertEqual(markdown.count('6.5%'), 2)
         self.assertTrue(any('模型判为重复' in note and '6.5' in note for note in record['notes']))
+        # Both places are named as the reader counts them: section, paragraph and sentence of the draft.
+        located = re.findall(r'第(\d+)节第(\d+)段第\d+句：', next(n for n in record['notes'] if '模型判为重复' in n))
+        self.assertEqual(len(located), 2)
+        for heading, paragraph in located:
+            part = markdown.split('<!-- P%03d -->' % int(paragraph))
+            self.assertEqual((len(part), part[0].count('\n## ')), (2, int(heading)))
         self.assertFalse(any('模型判为重复' in text for text in candidate['limitations']))
+
+    def test_a_committed_draft_without_its_sealed_copy_keeps_its_checklist(self):
+        # The previous version saved duplicate judgements under another identity; they never enter the draft.
+        with TemporaryDirectory() as temp:
+            _, markdown, _, _ = self.run_synthesis(verdict='redundant', temp=temp)
+            large = Path(temp) / 'first'
+            notices = (large / 'numeric-duplicate-notices.json').read_bytes()
+            for path in [large / 'sealed.json', *large.glob('duplicate-*.json')]:
+                path.unlink()
+            _, again, _, requests = self.run_synthesis(temp=temp)
+            self.assertEqual((again, requests, list(large.glob('duplicate-*.json'))), (markdown, [], []))
+            self.assertEqual((large / 'numeric-duplicate-notices.json').read_bytes(), notices)
 
     def test_review_cannot_delete_a_numeric_claim(self):
         with TemporaryDirectory() as temp:

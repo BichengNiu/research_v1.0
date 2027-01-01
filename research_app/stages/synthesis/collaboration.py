@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from research_core.common import key, load_record, save_record, nonempty
+from research_app.calls import judged_call, recorded_refusal, save_refusal
 from research_app.host import ModelTransportError, OutputTruncated
 
 VERSION = 7
@@ -154,6 +155,8 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                     *([SYNTHESIS_PATCH_PROTOCOL] if patch is not None else []),
                     *([protocol] if protocol is not None else [])])
     root = Path(checkpoint) / identity if checkpoint is not None else None
+    if audit is not None:
+        audit["identity"] = identity  # named even when the review never concludes
 
     step_hashes = {}
 
@@ -163,8 +166,9 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
         refusal = (root / (name + "-refused.json")
                    if root is not None and stage == "synthesis"
                    and (name.startswith("verify") or patch is not None and name.startswith("review")) else None)
-        if refusal is not None and refusal.exists():
-            record = _read(refusal)
+        # A receipt pins the steps the run concluded with; without one another model may try again.
+        if refusal is not None and not path.is_file() and (record := recorded_refusal(
+                refusal, generate, concluded=(root / "receipt.json").is_file(), read=_read)):
             raise ReviewFormatError(record["error"], step=name, issues=record.get("issues"))
         if path is not None and path.exists():
             response = _read(path)
@@ -177,11 +181,15 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
             for retry in range(limit):
                 snapshot = None
                 try:
-                    response = generate(request_prompt, request)
+                    response, withdraw = judged_call(generate, request_prompt, request)
                     # Synthesis validation may enrich the draft in place. Replay must
                     # start from the same model response, not those derived fields.
                     snapshot = deepcopy(response) if stage == "synthesis" else response
-                    checked = check(response)
+                    try:
+                        checked = check(response)
+                    except (ValueError, KeyError, TypeError):
+                        withdraw()
+                        raise
                 except ReviewFormatError as exc:
                     error = exc
                 except ValueError as exc:
@@ -199,7 +207,7 @@ def run(generate, instructions, payload, *, stage, checkpoint=None, attempt=0, e
                 # A retry must carry new, specific rejection feedback; the same request is never sent twice.
                 if retry + 1 == limit or detail == request.get("validation_feedback"):
                     if refusal is not None:
-                        save_record(refusal, {"error": str(error), "issues": findings})
+                        save_refusal(refusal, generate, {"error": str(error), "issues": findings})
                     error.issues = findings
                     raise error
                 request["validation_feedback"] = detail

@@ -667,21 +667,21 @@ class GlobalReviewBlock(unittest.TestCase):
                 self.assertEqual(run.calls, count)
                 corrupt = dict(updated, draft_hash='0' * 64)
                 common.save_record(path, corrupt, overwrite=True)
-                with self.assertRaisesRegex(ValueError, '分节合并凭据与实际稿件不一致'):
+                with self.assertRaisesRegex(collaboration_mod.CheckpointCorrupt, '分节合并凭据与实际稿件不一致'):
                     run.run(temp)
                 common.save_record(path, updated, overwrite=True)
             run.abstract = abstract(0)
             old_path = next((run.root / 'mapping-revisions').glob('*.json'))
             old_receipt = common.load_record(old_path)
             common.save_record(old_path, dict(old_receipt, draft_hash='0' * 64), overwrite=True)
-            with self.assertRaisesRegex(ValueError, '分节合并凭据与实际稿件不一致'):
+            with self.assertRaisesRegex(collaboration_mod.CheckpointCorrupt, '分节合并凭据与实际稿件不一致'):
                 run.run(temp)
             common.save_record(old_path, old_receipt, overwrite=True)
             run.run(temp)
             self.assertEqual(run.candidate['abstract'], original)
             current = common.load_record(path)
             common.save_record(path, dict(current, section_hashes=['0' * 64]), overwrite=True)
-            with self.assertRaisesRegex(ValueError, '分节合并凭据与实际稿件不一致'):
+            with self.assertRaisesRegex(collaboration_mod.CheckpointCorrupt, '分节合并凭据与实际稿件不一致'):
                 run.run(temp)
 
     def test_ambiguous_legacy_receipt_does_not_accept_changed_draft(self):
@@ -697,7 +697,7 @@ class GlobalReviewBlock(unittest.TestCase):
                 block for block in data['sections'][1]['blocks'] if block.get('kind') == 'paragraph')['claims'][0].items()
                 if k in {'text', 'evidence_ids'}}]
             with patch.object(collaboration_mod, 'SYNTHESIS_ABSTRACT_PROTOCOL', 'changed-abstract-protocol'):
-                with self.assertRaisesRegex(ValueError, '分节合并凭据与实际稿件不一致'):
+                with self.assertRaisesRegex(collaboration_mod.CheckpointCorrupt, '分节合并凭据与实际稿件不一致'):
                     run.run(temp)
 
     def test_planning_receives_evidence_geography_and_title_scope_instruction(self):

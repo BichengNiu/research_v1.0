@@ -1,6 +1,6 @@
 """Project job orchestration, state transitions, model transport and background worker."""
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from time import monotonic, sleep
 from functools import partial, wraps
 from concurrent.futures import ThreadPoolExecutor
@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 from research_app import calls, intake, projects
 from research_app.stages import analysis as analysis_mod
 from research_app.stages.extraction import batches as batches_mod, contracts as contracts_mod, protocol as protocol_mod
-from research_app.stages.synthesis import pipeline as pipeline_mod, wire as wire_mod
+from research_app.stages.synthesis import collaboration, pipeline as pipeline_mod, wire as wire_mod
 
 WORKER_VERSION = tuple(
     (path.relative_to(ROOT).as_posix(), common.file_digest(path))
@@ -84,12 +84,21 @@ class JobProgress(calls.RunProgress):
             category = model_category(phase, instructions)
             # A phase-wide RESEARCH_<PROVIDER>_<PHASE>_TIMEOUT arrives in kwargs and stays authoritative.
             limit = category_timeout(category) if phase == "synthesis_queued" and "timeout" not in kwargs else None
-            path = None
+            stop = calls.REPLAY_ONLY.get()
+            path = refused = None
             if self.response_dir is not None:
                 path = self.response_dir / (common.key([self.response_namespace, instructions, payload, kwargs]) + ".json")
-                if path.is_file():
+                refused = path.with_suffix(".refused")  # a refused reply is asked again
+                if path.is_file() and (stop or not refused.is_file()):
                     self.record_reuse()
-                    return common.load_record(path)
+                    if not stop:
+                        calls.saved_reply(path)
+                        return common.load_record(path)
+                    # Replayed as it was seen and never withdrawn; a damaged reply is as good as a missing one.
+                    with suppress(ValueError):
+                        return common.load_record(path)
+            if stop:
+                raise stop()
             for attempt in range(2):
                 self.record(step, category)
                 try:
@@ -106,10 +115,9 @@ class JobProgress(calls.RunProgress):
                     sleep(2)
                 else:
                     if path is not None:
-                        try:
-                            common.save_record(path, response)
-                        except FileExistsError:
-                            pass
+                        common.save_record(path, response, overwrite=True)
+                        refused.unlink(missing_ok=True)
+                        calls.saved_reply(path)
                     return response
         call.run_progress = self
         return call
@@ -190,6 +198,7 @@ def job_generator(state, api_key, *, compact=True, progress=None):
     else:
         raise ValueError("当前 AI 服务不可用，请检查本地订阅登录或填写 DeepSeek API Key。")
     progress = progress or JobProgress()
+    progress.service = common.key([provider, settings])
     phase = state.get("phase")
     if phase:
         limit = os.environ.get(f"RESEARCH_{provider.upper()}_{phase.removesuffix('_queued').upper()}_TIMEOUT")
@@ -235,7 +244,8 @@ def block_job(state, phase, exc, api_key):
     sys.stderr.write(f"[任务受阻] {phase} | {detail}\n")
     sys.stderr.flush()
     # Researchers see an actionable message; the raw cause stays available for diagnosis.
-    message = hidden(str(exc)) if isinstance(exc, ValueError) else UNEXPECTED_ERROR
+    actionable = (ValueError, collaboration.CheckpointCorrupt)
+    message = hidden(str(exc)) if isinstance(exc, actionable) else UNEXPECTED_ERROR
     state.update(phase="blocked", retry=phase, error=message, error_detail=detail, error_type=type(exc).__name__)
 
 

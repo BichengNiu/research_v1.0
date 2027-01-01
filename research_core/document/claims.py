@@ -5,6 +5,7 @@ import re
 from research_core.common import distinct_contexts, fields, nonempty
 from research_core.document.syntax import CELL_SEPARATOR, CITE, EID, GROUP, NOTE, check_inline_syntax, require, strings, substantive
 from research_core.document.attribution import validate_claim_support
+from research_core.document.values import md_literal
 
 
 CLAIM_END = r'[。！？；;!?]+|\.(?=\s|$)'
@@ -106,7 +107,7 @@ def render_logic_tree(nodes, zh):
     section = '<section class="logic-map"><h2>'+name+'</h2><p class="logic-caption">'+label+'</p><div class="logic-tree"><div class="logic-root">'+link(root)+'</div>'+branches(root)+'</div></section>'
     # Portable plain outline in Markdown; same labels and order as HTML.
     md = ['## '+name,'',label,'']
-    md.extend('  '*(n['level']-1)+'- '+n['title'] for n in nodes)
+    md.extend('  '*(n['level']-1)+'- '+md_literal(n['title']) for n in nodes)
     return md, section
 
 

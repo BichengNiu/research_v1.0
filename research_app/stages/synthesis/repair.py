@@ -62,8 +62,10 @@ def locate_missing(draft, evidence, missing):
 def skip_repair(generate, checkpoint, identity, reason):
     """Record a skipped repair in the audit once, however often the same request is met again on resume."""
     path = Path(checkpoint) / "skipped-repairs" / (identity + ".json")
-    if not path.is_file():
-        common.save_record(path, dict(reason=reason))
+    first = not path.is_file()
+    if calls.recorded_refusal(path, generate) is None:
+        calls.save_refusal(path, generate, dict(reason=reason))
+    if first:
         progress = getattr(generate, "run_progress", None)
         if isinstance(progress, calls.RunProgress):
             progress.record_skipped_repair(reason)
@@ -233,14 +235,12 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
     path = checkpoint / "repairs" / (identity + ".json")
     refused = checkpoint / "refused-repairs" / path.name
     skipped = checkpoint / "skipped-repairs" / path.name
-    if not path.is_file() and not indices and skipped.is_file():
-        reason = common.load_record(skipped)["reason"]
+    if not path.is_file() and not indices and (record := calls.recorded_refusal(skipped, generate)):
         calls.note_reused(generate)
-        raise RepairSkipped(reason)
-    if not path.is_file() and (advisory or not indices) and refused.is_file():
-        message = common.load_record(refused)["error"]
+        raise RepairSkipped(record["reason"])
+    if not path.is_file() and (advisory or not indices) and (record := calls.recorded_refusal(refused, generate)):
         calls.note_reused(generate)
-        raise ValueError(message)
+        raise ValueError(record["error"])
     if not indices and len(requested) >= synthesis_contracts_mod.SYNTHESIS_REPAIR_SKIP_MISSING and not path.is_file():
         raise skip_repair(generate, checkpoint, identity, synthesis_contracts_mod.SKIP_LARGE_MISSING)
 
@@ -345,7 +345,7 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
         for _ in range(2):
             calls_before = getattr(getattr(generate, "run_progress", None), "calls", None)
             try:
-                response = generate(prompt, dict(payload, validation_feedback=error))
+                response, withdraw = calls.judged_call(generate, prompt, dict(payload, validation_feedback=error))
             except (host.ModelTransportError, host.OutputTruncated):
                 raise
             except host.InvalidModelOutput as exc:
@@ -356,6 +356,7 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
             try:
                 patches, note_patches, replacements, additions = checked(response)
             except (ValueError, KeyError, TypeError) as exc:
+                withdraw()
                 summary = dict(failing_blocks=indices, missing_count=len(requested), suggested_count=len(suggested),
                                feedback_hash=common.key(error))
                 draft_mod.save_rejected(checkpoint, "repair", response, exc, summary)
@@ -375,7 +376,7 @@ def targeted_repair(generate, checkpoint, draft, defect, evidence, task, *, sect
         else:
             message = "定向修复响应无效：" + error
             if advisory or not indices:
-                common.save_record(refused, {"error": message})
+                calls.save_refusal(refused, generate, {"error": message})
             raise ValueError(message)
     repaired = patch_mod.apply_patches(draft, patches, sentence_targets)
     for row in note_patches:
@@ -473,8 +474,7 @@ def repair_global_abstract(generate, root, abstract, evidence, included, zh, uni
         calls.note_reused(generate)
         return apply(common.load_record(path))
     refused = Path(root) / "refused-repairs" / path.name
-    if refused.is_file():
-        common.load_record(refused)
+    if calls.recorded_refusal(refused, generate):
         calls.note_reused(generate)
         return None
     try:
@@ -485,7 +485,7 @@ def repair_global_abstract(generate, root, abstract, evidence, included, zh, uni
     except (host.ModelTransportError, host.OutputTruncated):
         raise
     except ValueError as exc:
-        common.save_record(refused, {"error": str(exc)})
+        calls.save_refusal(refused, generate, {"error": str(exc)})
         return None
     common.save_record(path, response)
     return repaired

@@ -262,7 +262,7 @@ def finish_document(work, *, on_done, on_progress):
         work["bundle"]["evidence"].extend(result["evidence"])
         work["bundle"]["reviews"].extend(result["reviews"])
     report_batches(work, on_progress=on_progress)
-    work["bundle"] = passes.inherit_document_context(work["document"], work["bundle"])
+    work["bundle"] = passes.drop_valueless_copies(work["bundle"])
     on_done(work["job"], work["bundle"])
     work["done"] = True
 

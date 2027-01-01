@@ -71,6 +71,8 @@ def replay(project, run, *, diagnose=False):
         # parts of a split section and reviews need the original statements.
         # Rebuild from raw draft checkpoints and also check every section key.
         large = folder / "checkpoints" / run / "large"
+        for name in ("sealed.json", "mapping.json"):  # replay the steps, not the committed result
+            (large / name).unlink(missing_ok=True)
         sections = {path: common.load_record(path)["identity"]
                     for path in large.glob("section-*.json")} if diagnose else {}
         for path in sections:

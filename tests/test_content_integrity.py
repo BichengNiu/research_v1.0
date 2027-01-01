@@ -36,9 +36,27 @@ class DuplicateNotice(unittest.TestCase):
         claim = dict(text="增长6.5%", evidence_ids=[])
         sections = [dict(draft=dict(title="甲", blocks=[dict(kind="paragraph", note="增长6.5%为初值", claims=[claim])]))]
         issue = dict(section=0, block=0, claim=None, other=dict(section=0, block=0, claim=0), problem="重复")
-        notice = review.duplicate_notice(sections, issue, {})
-        self.assertIn("甲 第 1 节块 1 附注：增长6.5%为初值", notice)
-        self.assertIn("甲 第 1 节块 1 项 1：增长6.5%", notice)
+        notice = review.duplicate_notice(sections, issue, {}, {(0, 0): (2, [3])}, {"language": "zh-CN"})
+        self.assertIn("甲 第2节第3段附注：增长6.5%为初值", notice)
+        self.assertIn("甲 第2节第3段第1句：增长6.5%", notice)
+
+    def test_a_location_names_what_the_reader_sees(self):
+        claims = [dict(text="甲" * 200 + "。", evidence_ids=[]) for _ in range(3)]
+        table = dict(kind="table", headers=["指标", "数值"], rows=[dict(cells=["排放量", "5"], evidence_ids=[])] * 2)
+        sections = [dict(draft=dict(title="排放", blocks=[dict(kind="paragraph", note="口径", claims=claims), table]))]
+        # The long first block is published as paragraphs 4 (two sentences) and 5; the table is paragraph 6.
+        positions = {(0, 0): (1, [4, 5]), (0, 1): (1, [6])}
+        def describe(block, claim, positions):
+            issue = dict(section=0, block=block, claim=claim, other=dict(section=0, block=1, claim=1), problem="重复")
+            return review.duplicate_notice(sections, issue, {}, positions, {"language": "zh-CN"})
+        self.assertIn("排放 第1节第4段第2句：", describe(0, 1, positions))
+        self.assertIn("排放 第1节第5段第1句：", describe(0, 2, positions))
+        self.assertIn("排放 第1节第5段附注：", describe(0, None, positions))
+        self.assertIn("排放 第1节第6段第2行：指标：排放量；数值：5", describe(0, 0, positions))
+        # Without a current page position no internal partition or block number is offered as one.
+        gone = describe(0, 0, None)
+        self.assertIn("排放 审查时位置（无当前页面段号）：", gone)
+        self.assertNotIn("节块", gone)
 
 
 class Magnitudes(unittest.TestCase):

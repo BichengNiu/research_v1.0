@@ -77,6 +77,44 @@ class NumericDeduplicationTests(unittest.TestCase):
         self.assertIsNone(self.run_pass(lambda prompt, payload: {'verdicts': []})[0]['verdict'])
         self.assertEqual(self.run_pass(self.model('uncertain'))[0]['verdict'], 'uncertain')
 
+    def test_conflicting_verdicts_for_one_pair_are_uncertain_not_overwritten(self):
+        for verdicts in (('redundant', 'different'), ('different', 'redundant'), ('different', 'analysis')):
+            rows = self.run_pass(lambda prompt, payload: {'verdicts': [dict(pair=1, verdict=v) for v in verdicts]})
+            self.assertEqual([row['verdict'] for row in rows], ['uncertain'])
+
+    def test_only_complete_judgements_of_the_same_model_are_reused(self):
+        calls = []
+        def model(identity, verdicts):
+            def generate(prompt, payload):
+                calls.append(identity)
+                return verdicts
+            generate.execution_identity = identity
+            return generate
+        complete = {'verdicts': [dict(pair=1, verdict='redundant')]}
+        with TemporaryDirectory() as root:
+            def run(identity, response):
+                ctx = context.SynthesisContext(task={}, evidence=self.proof, books={}, instructions='',
+                                               payload={}, generate=model(identity, response), root=Path(root))
+                return [row['verdict'] for row in deduplicate.deduplicate(ctx, self.drafts, self.titles, {})]
+            self.assertEqual(run('a', {'bad': 1}), [None])
+            self.assertEqual(run('a', {'verdicts': []}), [None])
+            self.assertEqual(run('a', complete), ['redundant'])
+            seen = len(calls)
+            self.assertEqual(run('a', {'bad': 1}), ['redundant'])
+            self.assertEqual(len(calls), seen)
+            run('b', complete)
+            self.assertEqual(calls[-1], 'b')
+
+    def test_transport_failure_is_not_recorded_as_a_judgement(self):
+        def model(prompt, payload):
+            raise host.ModelTransportError('quota')
+        with TemporaryDirectory() as root:
+            ctx = context.SynthesisContext(task={}, evidence=self.proof, books={}, instructions='', payload={},
+                                           generate=model, root=Path(root))
+            with self.assertRaises(host.ModelTransportError):
+                deduplicate.deduplicate(ctx, self.drafts, self.titles, {})
+            self.assertEqual(list(Path(root).glob('duplicate-*.json')), [])
+
     def test_every_matching_pair_is_asked_once(self):
         self.drafts[0]['blocks'][0]['claims'].append(dict(text='Another 100 GWh.', evidence_ids=[self.eid]))
         requests = []
