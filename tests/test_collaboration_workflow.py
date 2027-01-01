@@ -1090,6 +1090,8 @@ class CollaborationWorkflow(unittest.TestCase):
             def model(prompt, payload):
                 if prompt.startswith("COLLABORATION independent"):
                     return {"issues": []}
+                if prompt.startswith("A researcher returned one section"):
+                    return {"indices": []}
                 if prompt.startswith("Plan one coherent"):
                     calls["outline"] += 1
                     return dict(title="石油经济材料", topics=["第一组判断", "第二组判断"])
@@ -1135,6 +1137,8 @@ class CollaborationWorkflow(unittest.TestCase):
             def model(prompt, payload):
                 if prompt.startswith("COLLABORATION independent"):
                     return {"issues": []}
+                if prompt.startswith("A researcher returned one section"):
+                    return {"indices": []}
                 if prompt.startswith("Plan one coherent"):
                     calls["outline"] += 1
                     return dict(title="石油经济材料", topics=["第一组判断", "第二组判断"])
@@ -1174,6 +1178,8 @@ class CollaborationWorkflow(unittest.TestCase):
         def model(prompt, payload):
             if prompt.startswith("COLLABORATION independent"):
                 return {"issues": []}
+            if prompt.startswith("A researcher returned one section"):
+                return {"indices": []}
             if prompt.startswith("Plan one coherent"):
                 return {"title": "研究材料", "topics": ["第一组", "第二组"]}
             if prompt.startswith("Assign each supplied atom"):
@@ -1269,6 +1275,55 @@ class CollaborationWorkflow(unittest.TestCase):
             self.assertFalse(any(row["provenance"].startswith("旧版来源路径/") for row in revised["references"]))
             self.assertEqual(calls["第二组"], 1)
 
+    def test_returned_section_takes_over_the_evidence_its_request_needs(self):
+        # The request asks the first section for evidence the outline gave the second one.
+        for cited_by_donor in (False, True):
+            with self.subTest(cited_by_donor=cited_by_donor), TemporaryDirectory() as temp, \
+                    patch.object(synthesis_contracts_mod, "SYNTHESIS_OUTPUT_TOKENS", 300):
+                folder, evidence, state = self.large_synthesis_state(temp)
+                wanted = list(evidence)[2]
+                calls, asked, rewrites = Counter(), [], []
+
+                def write(section, payload):
+                    rewrites.append((section, sorted(payload["evidence"]), payload.get("moved_out")))
+                    return {eid: row for eid, row in payload["evidence"].items()
+                            if cited_by_donor or section != "第二组" or eid != wanted}
+
+                model = self.large_synthesis_model(calls, write=write)
+                def revising(prompt, payload):
+                    if prompt.startswith("A researcher returned one section"):
+                        asked.append(payload)
+                        return {"indices": [2]}
+                    if prompt.startswith("Repair only the supplied failing blocks"):
+                        return {"additions": []}
+                    return model(prompt, payload)
+
+                pipeline_mod.synthesis_job(folder, state, revising)
+                first = projects_mod.read(folder / "output/.synthesize-s/candidate.json")
+                self.assertEqual(asked, [])
+                del rewrites[:]
+                state.update(synth_run="rev", feedback=[dict(paragraph=first["paragraphs"][0]["id"],
+                             note="请补充第三条依据", source_run="s")])
+                pipeline_mod.synthesis_job(folder, state, revising)
+
+                self.assertEqual(state["phase"], "draft_review", state.get("error"))
+                (request,) = asked
+                self.assertEqual(request["request"], "请补充第三条依据")
+                self.assertIn(2, [atom["index"] for row in request["other_sections"] for atom in row["atoms"]])
+                written = {section: (ids, moved) for section, ids, moved in rewrites}
+                self.assertIn(wanted, written["第一组"][0])
+                if cited_by_donor:
+                    self.assertEqual(written["第二组"], ([list(evidence)[3]], [evidence[wanted]["summary"]]))
+                else:
+                    self.assertNotIn("第二组", written)
+                revised = projects_mod.read(folder / "output/.synthesize-rev/candidate.json")
+                self.assertEqual(set(revised["dispositions"]), set(evidence))
+                citing = [unit for unit in revised["units"] if wanted in unit["evidence_ids"]]
+                self.assertEqual(len(citing), 1)
+                outline = common.load_record(folder / "checkpoints/rev/large/outline.json")
+                self.assertIn(2, outline["sections"][0]["items"])
+                self.assertNotIn(2, outline["sections"][1]["items"])
+
     def test_required_but_unwritten_evidence_is_an_unresolved_omission(self):
         with TemporaryDirectory() as temp, patch.object(synthesis_contracts_mod, "SYNTHESIS_OUTPUT_TOKENS", 300):
             folder, evidence, state = self.large_synthesis_state(temp)
@@ -1305,6 +1360,8 @@ class CollaborationWorkflow(unittest.TestCase):
             def model(prompt, payload):
                 if prompt.startswith("COLLABORATION independent"):
                     return {"issues": []}
+                if prompt.startswith("A researcher returned one section"):
+                    return {"indices": []}
                 if prompt.startswith("Plan one coherent"):
                     calls["outline"] += 1
                     return {"title": "研究材料", "topics": ["第一组", "第二组"]}

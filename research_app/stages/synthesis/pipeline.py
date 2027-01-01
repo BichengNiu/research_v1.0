@@ -33,10 +33,14 @@ def previous_section(index, *, previous_large, previous_receipt):
 
 @dataclass(frozen=True)
 class Revision:
-    """The accepted candidate a feedback run revises: its receipt, paragraph mapping and affected section."""
+    """The accepted candidate a feedback run revises: its receipt, paragraph mapping and affected section.
+
+    moved_out maps a section to the evidence IDs the affected section took over from it.
+    """
     receipt: dict
     mapping: dict
     affected: int
+    moved_out: dict
 
 
 def build_section(item, generate, prior=None, *, ctx, outline, revision):
@@ -79,7 +83,16 @@ def build_section(item, generate, prior=None, *, ctx, outline, revision):
             "prior_statements. Write a distinct subtheme: do not repeat or paraphrase those headings, and do not "
             "restate those facts.")
     restore = None
-    if affected == index:
+    lost = revision.moved_out.get(index, set()) if revision else set()
+    rewrite = affected == index
+    if lost and not rewrite:
+        # A section that lost evidence is rewritten only when its accepted draft still relies on it.
+        prior_result = previous_section(index, previous_large=previous_large, previous_receipt=previous_receipt)
+        cited = {eid for block in prior_result["draft"]["blocks"] for eid in draft_mod.block_evidence(block)}
+        borrowed = set(prior_result.get("borrowed_evidence", ())) \
+            & context_mod.source_necessary_evidence(evidence, subset).keys()
+        rewrite = bool(cited - subset.keys() - borrowed)
+    if rewrite:
         previous = previous_section(index, previous_large=previous_large, previous_receipt=previous_receipt)["draft"]
         # Every other section is inherited unchanged, so the sentences it keeps for deleted repeats still stand.
         restore = partial(patch_mod.restore_duplicates, previous, patch_mod.duplicate_places(
@@ -88,21 +101,28 @@ def build_section(item, generate, prior=None, *, ctx, outline, revision):
         # The records of deleted repeats are the program's: the rewrite gets them back while it is validated.
         section_payload["previous_candidate"] = patch_mod.without_covers(
             {key: value for key, value in previous.items() if key != "duplicate_evidence"})
-        section_payload["feedback"] = [dict(payload["feedback"][-1],
-            paragraph=previous_mapping[payload["feedback"][-1]["paragraph"]]["paragraph"])]
+        if affected == index:
+            section_payload["feedback"] = [dict(payload["feedback"][-1],
+                paragraph=previous_mapping[payload["feedback"][-1]["paragraph"]]["paragraph"])]
+        else:
+            # Their IDs are no longer this section's, so the facts are named in words.
+            section_payload["moved_out"] = [evidence[eid]["summary"] for eid in sorted(lost)]
+            section_instructions += ("\nThe researcher's revision moved the facts in moved_out, with their evidence, "
+                                     "to another section. Revise previous_candidate only where it states or relies on "
+                                     "them; keep every other sentence and citation unchanged.")
     identity = common.key(["structured-section-1", collaboration.execution_key(generate), section_instructions,
                            section_payload, books])
     cached = section_path.is_file()
     if ctx.committed and not (cached and common.load_record(section_path)["identity"] == identity):
         raise collaboration.CheckpointCorrupt(UNRECORDED)
-    inherited = not cached and affected is not None and affected != index
+    inherited = not cached and revision is not None and not rewrite
     if cached:
         record = common.load_record(section_path)
         if record["identity"] != identity:
             # The section context (for example the prior headings of a capacity split) changed;
             # rebuild this section instead of reusing a checkpoint from different input.
             cached = False
-            inherited = affected is not None and affected != index
+            inherited = revision is not None and not rewrite
     if cached:
         # Same-run split context and reviews need the original draft.
         # A later revision run inherits the accepted result instead.
@@ -120,6 +140,12 @@ def build_section(item, generate, prior=None, *, ctx, outline, revision):
         if borrowed - permitted.keys():
             raise ValueError('已保存分节借用的证据不属于同源必要上下文')
         subset.update({eid: permitted[eid] for eid in borrowed})
+        if inherited and lost:
+            # The draft's bookkeeping follows the evidence to its new section; its blocks stay as accepted.
+            draft = result["draft"]
+            result = dict(result, draft=dict(draft,
+                important_evidence=[eid for eid in draft["important_evidence"] if eid in subset],
+                omissions={eid: reason for eid, reason in draft["omissions"].items() if eid in subset}))
         candidate, markdown = document.compile_draft(result["draft"], subset, task,
                                                         result["candidate"]["review"], max_heading_level=3)
         candidate["references"] = references.reference_rows(candidate, subset, books)
@@ -379,10 +405,16 @@ def revision_of(ctx):
     feedback = payload["feedback"][-1]
     if feedback["paragraph"] not in mapping:
         raise ValueError("待修订段落不存在于原分节映射")
+    affected = mapping[feedback["paragraph"]]["section"]
+    previous_outline = common.load_record(ctx.previous_large / "outline.json")
     outline_path = ctx.root / "outline.json"
     if not outline_path.exists():
-        common.save_record(outline_path, common.load_record(ctx.previous_large / "outline.json"))
-    return Revision(receipt=receipt, mapping=mapping, affected=mapping[feedback["paragraph"]]["section"])
+        common.save_record(outline_path, plan_mod.revision_outline(ctx, previous_outline, affected))
+    moved_out = {number: {ctx.ids[i] for i in set(before["items"]) - set(after["items"])}
+                 for number, (before, after) in enumerate(zip(
+                     previous_outline["sections"], common.load_record(outline_path)["sections"], strict=True))
+                 if set(before["items"]) - set(after["items"])}
+    return Revision(receipt=receipt, mapping=mapping, affected=affected, moved_out=moved_out)
 
 
 def build_sections(ctx, outline, revision):

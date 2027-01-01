@@ -146,6 +146,7 @@ class JobProgress(calls.RunProgress):
 
 SYNTHESIS_CALL_CATEGORIES = (
     ("Plan one coherent", "outline"),
+    ("A researcher returned one section", "outline"),
     ("Assign each supplied atom", "assignment"),
     ("Synthesize global abstract", "abstract"),
     ("Synthesize all evidence", "draft"),

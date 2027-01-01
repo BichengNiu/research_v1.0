@@ -41,7 +41,7 @@ TASK.json 示例（从用户指令提炼，不编造用户限制）：
 
 程序从草稿生成 candidate.json 和 candidate.md；引用证据按 ID 记录为 included，未引用证据为 omitted 并披露原因。重要证据缺失只统计和披露；direct 预测漏写可有界补写一次，仍漏不阻断。不得根据主题词或摘要推断证据已覆盖。
 
-review 包含 method（same_context 或 independent_context）、origin（实际审查来源）、coverage_note、fidelity_note（真实覆盖与忠实性检查记录）、unresolved（复核页仍显示的建议性未决意见，按原顺序去掉程序前缀）。新发布记录带 `review_disclosure: "reconciled"`，复用时要求 review.unresolved 与 limitations 中的复核条目一致；不带该标记的旧记录按原表示接受（review.unresolved 为空，未决意见只在 limitations 中）。分节和局部段落修订均按修订后候选的实际正文单元计算覆盖并核对复核意见。传入的 review.unresolved 每条须已作为「AI 复核未决，待研究者复核：」条目写入 limitations，否则编译失败，不得静默丢弃。编译和交付时以当前正文核对遗漏类意见。仍成立的意见进入同一份 limitations，供复核页和正式附注使用。只有程序校验阻止交付。independent_context 还须有来自实际独立执行的不同 first_context、second_context。不得声称未实际执行的审查。
+review 包含 method（same_context 或 independent_context）、origin（实际审查来源）、coverage_note、fidelity_note（真实覆盖与忠实性检查记录）、unresolved（复核页仍显示的建议性未决意见，按原顺序去掉程序前缀）。新发布记录带 `review_disclosure: "reconciled"`，复用时要求 review.unresolved 与 limitations 中的复核条目一致；不带该标记的旧记录按原表示接受（review.unresolved 为空，未决意见只在 limitations 中）。每条证据在一次综合中只归一节。局部段落修订时，先由模型根据退回意见判断目标节需要别节的哪些证据，程序只校验编号、目标节容量和各节非空，并把这些证据改归目标节（记录在 `revision-evidence.json` 和本次 `outline.json`）；原节仅在已验收正文仍引用移走的证据时重写，否则沿用。分节和局部段落修订均按修订后候选的实际正文单元计算覆盖并核对复核意见。传入的 review.unresolved 每条须已作为「AI 复核未决，待研究者复核：」条目写入 limitations，否则编译失败，不得静默丢弃。编译和交付时以当前正文核对遗漏类意见。仍成立的意见进入同一份 limitations，供复核页和正式附注使用。只有程序校验阻止交付。independent_context 还须有来自实际独立执行的不同 first_context、second_context。不得声称未实际执行的审查。
 
 分节起草后进行有限次句级修订。空节重写一次，仍为空则披露该节未写证据。个别句子、表格行或计算单元格校验失败且无法修复时，只扣下该项并记录原文、位置和原因，其余正常出稿。调用失败或额度用尽按原有断点暂停。
 

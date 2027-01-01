@@ -23,11 +23,8 @@ def stated_fact(row):
 
 
 
-def synthesis_outline(ctx, path):
-    """Plan semantic topics, assign bounded batches, then allocate section capacity."""
-    evidence, payload, generate = ctx.evidence, ctx.payload, ctx.generate
-    ids = list(evidence)
-    rows = list(evidence.values())
+def section_capacity(payload, rows):
+    """(total cost of atom indices, whether such totals together stay within one section request)."""
     costs = [context_mod.synthesis_atom_cost(row) for row in rows]
     prompt_bytes = max(synthesis_contracts_mod.SYNTHESIS_SECTION_PROMPT_RESERVE_BYTES,
                        len(synthesis_contracts_mod.SYNTHESIS.encode("utf-8")))
@@ -39,6 +36,81 @@ def synthesis_outline(ctx, path):
     def fits(*parts):
         """Whether the atom groups together stay within one section request."""
         return context_mod.synthesis_fits(parts, overhead=overhead)
+
+    return costs, total, fits
+
+
+def compact_atoms(rows):
+    """The indexed atom summaries a model plans with."""
+    return [dict(index=i, **{k: row[k] for k in
+                 ("summary", "original_institution", "subjects", "indicator", "geography", "reference_period", "value",
+                  "unit", "qualifier", "information_type") if k in row and row[k] is not None})
+            for i, row in enumerate(rows)]
+
+
+def revision_outline(ctx, outline, target):
+    """The outline of a returned section: the model picks the other sections' evidence the request needs there.
+
+    Each evidence item stays in exactly one section, so a picked item moves.
+    """
+    rows = list(ctx.evidence.values())
+    atoms = compact_atoms(rows)
+    others = {i for number, section in enumerate(outline["sections"]) if number != target for i in section["items"]}
+    if not others:
+        return outline
+    _, total, fits = section_capacity(ctx.payload, rows)
+
+    def moved(indices):
+        return dict(title=outline["title"], sections=[
+            dict(title=section["title"], items=[i for i in section["items"] if i not in indices]
+                 + (indices if number == target else []))
+            for number, section in enumerate(outline["sections"])])
+
+    def validate(result):
+        common.fields(result, ("indices",), label="revision evidence")
+        indices = result["indices"]
+        if (not isinstance(indices, list) or any(type(i) is not int or i not in others for i in indices)
+                or len(set(indices)) != len(indices)):
+            raise ValueError("indices must list distinct evidence indices of other sections")
+        sections = moved(indices)["sections"]
+        if not all(section["items"] for section in sections):
+            raise ValueError("every section must keep at least one evidence item")
+        if not fits(total(sections[target]["items"])):
+            raise ValueError("the returned section cannot hold that much evidence; pick only what the request needs")
+        return result
+
+    feedback = ctx.payload["feedback"][-1]
+    candidate = ctx.payload["previous_candidate"]["candidate"]
+    units = {unit["id"]: unit["statement"] for unit in candidate["units"]}
+    paragraph = next(row for row in candidate["paragraphs"] if row["id"] == feedback["paragraph"])
+    sections = [dict(title=section["title"], atoms=[atoms[i] for i in section["items"]])
+                for section in outline["sections"]]
+
+    def choose():
+        _, result = calls.checked_call(ctx.generate,
+            "A researcher returned one section of a synthesis for revision. Each evidence item belongs to exactly "
+            "one section, and the writer of a section reads only its own. Judge which evidence items of the other "
+            "sections the researcher's request needs in the returned section. Return {\"indices\":[0]} with their "
+            "indices. Pick an item only when the request cannot be met from the returned section's own evidence; "
+            "return an empty list otherwise. A picked item leaves its current section, and every section must keep "
+            "at least one item.",
+            dict(task=ctx.payload["task"], scope=ctx.payload["scope"], request=feedback["note"],
+                 returned_paragraph=[units[uid] for uid in paragraph["unit_ids"]],
+                 returned_section=sections[target],
+                 other_sections=[section for number, section in enumerate(sections) if number != target]),
+            validate, attempts=3, error_prefix="退回修订选证校验失败：")
+        return result, result
+
+    chosen = calls.cached(ctx.root / "revision-evidence.json", choose, read=validate, reused=ctx.generate)
+    return moved(sorted(chosen["indices"]))
+
+
+def synthesis_outline(ctx, path):
+    """Plan semantic topics, assign bounded batches, then allocate section capacity."""
+    evidence, payload, generate = ctx.evidence, ctx.payload, ctx.generate
+    ids = list(evidence)
+    rows = list(evidence.values())
+    costs, total, fits = section_capacity(payload, rows)
 
     blocks = source_blocks(rows, lambda items: fits(total(items)))
     block_of = {i: number for number, items in enumerate(blocks) for i in items}
@@ -100,10 +172,7 @@ def synthesis_outline(ctx, path):
             raise ValueError("已保存综合分节超出容量")
         calls.note_reused(generate)
         return outline
-    compact = [dict(index=i, **{k: row[k] for k in
-                ("summary", "original_institution", "subjects", "indicator", "geography", "reference_period", "value",
-                 "unit", "qualifier", "information_type") if k in row and row[k] is not None})
-               for i, row in enumerate(rows)]
+    compact = compact_atoms(rows)
     def checked(checkpoint, prompt, data, validate, call=generate):
         def generate_checked():
             _, result = calls.checked_call(call, prompt, data, validate, attempts=3, error_prefix="综合逻辑架构校验失败：")
