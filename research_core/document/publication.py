@@ -114,6 +114,27 @@ def publication_length(citation_parts, zh):
 
 
 
+def processing_notices(candidate, evidence, snapshot, zh):
+    """How the draft was made: the program statements published with its limitations."""
+    notices = []
+    if snapshot['retrieval_status']=='blocked':
+        notices.append('上游检索未完成，本文仅为部分材料。' if zh else 'Upstream retrieval is blocked; this is a partial synthesis.')
+        notices.extend(snapshot['issues']+snapshot['report_issues'])
+    elif snapshot['retrieval_status']=='provisional':
+        notices.append('上游检索复查为暂定结果，未进行独立复查。' if zh else 'Upstream review is provisional, not independent.')
+    if candidate['review']['method'] == 'same_context':
+        notices.append('综合复查在同一上下文完成，尚未独立复查。' if zh else 'Synthesis was reviewed in the same context, not independently.')
+    if not candidate['units']:
+        notices.append('未纳入有效证据，不能据此断言相关事实不存在。' if zh else 'No evidence included; this does not establish absence of facts.')
+    for source, issues in snapshot.get('confirmed_issues', {}).items():
+        name = next((r['title'] or r.get('description') for r in candidate['references']
+                     if any(evidence[eid]['source'] == source for eid in r['evidence_ids'])), Path(source).name)
+        notices.append(f'资料《{name}》有内容未解析，经研究者确认后继续处理：{"；".join(map(describe_issue, issues))}。' if zh else
+                       f'Parts of "{name}" were not parsed; the researcher confirmed processing without them: {"; ".join(issues)}.')
+    notices.append('依据检索快照综合，来源主张未经独立事实核查。' if zh else 'Based on the retrieval snapshot; source claims not independently fact-checked.')
+    return list(dict.fromkeys(notices))
+
+
 def render_publication(candidate, document, evidence, task, snapshot, *, review_positions=None):
     """Render a clean Markdown and a linked HTML from evidence IDs; the evidence chain stays in JSON."""
     zh = task['language'].lower().startswith('zh')
@@ -144,23 +165,8 @@ def render_publication(candidate, document, evidence, task, snapshot, *, review_
             notes[n['id']] = punctuate(text)
     note_order = [n for n in NOTE.findall(document['text']) if n in notes]
     note_num = {n: i for i, n in enumerate(note_order, 1)}
-    notices = []
-    if snapshot['retrieval_status']=='blocked':
-        notices.append('上游检索未完成，本文仅为部分材料。' if zh else 'Upstream retrieval is blocked; this is a partial synthesis.')
-        notices.extend(snapshot['issues']+snapshot['report_issues'])
-    elif snapshot['retrieval_status']=='provisional':
-        notices.append('上游检索复查为暂定结果，未进行独立复查。' if zh else 'Upstream review is provisional, not independent.')
-    if candidate['review']['method'] == 'same_context':
-        notices.append('综合复查在同一上下文完成，尚未独立复查。' if zh else 'Synthesis was reviewed in the same context, not independently.')
-    if not candidate['units']:
-        notices.append('未纳入有效证据，不能据此断言相关事实不存在。' if zh else 'No evidence included; this does not establish absence of facts.')
-    for source, issues in snapshot.get('confirmed_issues', {}).items():
-        name = next((r['title'] or r.get('description') for r in candidate['references']
-                     if any(evidence[eid]['source'] == source for eid in r['evidence_ids'])), Path(source).name)
-        notices.append(f'资料《{name}》有内容未解析，经研究者确认后继续处理：{"；".join(map(describe_issue, issues))}。' if zh else
-                       f'Parts of "{name}" were not parsed; the researcher confirmed processing without them: {"; ".join(issues)}.')
-    notices.append('依据检索快照综合，来源主张未经独立事实核查。' if zh else 'Based on the retrieval snapshot; source claims not independently fact-checked.')
-    limitations = limitation_groups(without_resolved_losses(candidate['limitations'], candidate['dispositions']), list(dict.fromkeys(notices)), locate, zh, review_positions)
+    notices = processing_notices(candidate, evidence, snapshot, zh)
+    limitations = limitation_groups(without_resolved_losses(candidate['limitations'], candidate['dispositions']), notices, locate, zh, review_positions)
     opening, closing = ('（', '）') if zh else ('(', ')')
     part_join, place_join = ('；', '、') if zh else ('; ', ', ')
     def note_label(i): return ('注' if zh else 'n') + str(i)
@@ -212,7 +218,7 @@ def render_publication(candidate, document, evidence, task, snapshot, *, review_
         if kind == 'heading':
             current = None
             level, title = value['level'], value['title']
-            md_lines.extend(['#'*level+' '+title, ''])
+            md_lines.extend(['#'*level+' '+md_literal(title), ''])
             html_lines.append(f'<a id="{value["id"]}"></a><h{level}>{esc(title)}</h{level}>')
             if level == 1:
                 # Abstract's validated evidence IDs remain in candidate/JSON only.

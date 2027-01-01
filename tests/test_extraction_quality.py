@@ -409,9 +409,6 @@ class ExtractionQuality(unittest.TestCase):
             ('table_row', ('word/document.xml/body/1/row 2', 'word/document.xml/body/1/row 3'), ' | '),
         ):
             with self.subTest(kind=kind):
-                preamble = ([dict(chunk_id='top', kind='table_row', location='word/document.xml/body/1/row 1',
-                                  text='Region | ')] if kind == 'table_row' else [])
-                head = dict(chunk_id='h', kind=kind, location=locations[0], text='Item' + separator + 'Dubai')
                 data = dict(chunk_id='d', kind=kind, location=locations[1], text='Oil' + separator + '130')
                 seed = dict(chunk_id='s', kind='paragraph', location='line 9', text='Dubai is a place.')
                 atoms = [dict(id='seed', chunk_id='s', quote=seed['text'], quote_start=0,
@@ -419,8 +416,7 @@ class ExtractionQuality(unittest.TestCase):
                          dict(id='data', chunk_id='d', quote=data['text'], quote_start=0,
                               summary='Oil', geography='unknown', value='130',
                               value_start=data['text'].index('130'), value_literal='130', relation_anchors=[])]
-                result = passes_mod.inherit_document_context(dict(chunks=preamble + [head, data, seed]),
-                                                              dict(evidence=atoms, reviews=[]))
+                result = passes_mod.drop_valueless_copies(dict(evidence=atoms, reviews=[]))
                 self.assertEqual(result['evidence'][1]['geography'], 'unknown')
 
     def test_new_headers_keep_literal_year_but_do_not_classify_forecasts(self):
@@ -563,65 +559,38 @@ class ExtractionQuality(unittest.TestCase):
         other = dict(atoms[1], chunk_id="CHother")
         self.assertEqual(validate.duplicate_summaries([atoms[0], other]), set())
 
-    def test_document_context_inherits_heading_institution_and_unique_place(self):
-        heading = dict(chunk_id="CHh", kind="heading", text="惠誉评级：", location="word/document.xml/body/29")
-        first = dict(chunk_id="CHa", kind="paragraph", text="惠誉预计2026年阿联酋实际GDP仅增长0.5%。", location="word/document.xml/body/30")
-        second = dict(chunk_id="CHb", kind="paragraph", text="迪拜经济收缩近5%，阿曼与沙特均放缓。", location="word/document.xml/body/31")
-        other = dict(chunk_id="CHo", kind="heading", text="贸易、信贷与工业生产：海湾经济", location="word/document.xml/body/58")
-        third = dict(chunk_id="CHc", kind="paragraph", text="报告认为海湾经济正逐步摆脱冲击。", location="word/document.xml/body/59")
-        document = dict(chunks=[heading, first, second, other, third])
-        base = dict(relation_anchors=[], geography="unknown", original_institution=None)
-        number = lambda chunk, literal: dict(value=literal.rstrip("%"), value_literal=literal, value_start=chunk["text"].index(literal))
-        evidence = [dict(base, id="E1", summary="E1", chunk_id="CHa", quote=first["text"], quote_start=0, original_institution="惠誉",
-                         geography="阿联酋"),
-                    dict(base, id="E2", summary="E2", chunk_id="CHa", quote=first["text"], quote_start=0, **number(first, "0.5%")),
-                    dict(base, id="E3", summary="E3", chunk_id="CHb", quote=second["text"], quote_start=0, geography="沙特"),
-                    dict(base, id="E4", summary="E4", chunk_id="CHb", quote=second["text"], quote_start=0, **number(second, "5%")),
-                    dict(base, id="E5", summary="E5", chunk_id="CHc", quote=third["text"], quote_start=0)]
-        review = dict(chunk_id="CHa", review_receipt="0" * 64, first_pass={}, second_pass={}, final_ids=["E1", "E2"])
-        result = passes_mod.inherit_document_context(document, dict(evidence=evidence, reviews=[review]))
-        rows = {row["id"]: row for row in result["evidence"]}
-        self.assertEqual(rows["E2"]["original_institution"], "惠誉")
-        self.assertIn(dict(chunk_id="CHh", quote="惠誉评级：", quote_start=0), rows["E2"]["relation_anchors"])
-        self.assertEqual(rows["E2"]["geography"], "阿联酋")
-        self.assertEqual(rows["E4"]["geography"], "unknown")  # the value's clause names only 迪拜, which is not a known place
-        self.assertIsNone(rows["E5"]["original_institution"])
-        self.assertEqual(result["reviews"][0]["review_receipt"],
-                         validate.review_record_hash(review, [rows["E1"], rows["E2"]]))
-        self.assertIsNone(evidence[1]["original_institution"])
+    def test_program_does_not_infer_source_fields_from_headings_or_places(self):
+        heading = dict(chunk_id="CHh", kind="heading", text="World Bank: 2026年10月 employment data",
+                       location="word/document.xml/body/1")
+        body = dict(chunk_id="CHa", kind="paragraph", text="World Bank employment 100",
+                    location="word/document.xml/body/2")
+        seed = dict(chunk_id="CHs", kind="paragraph", text="Dubai employment 100",
+                    location="word/document.xml/body/3")
+        base = dict(relation_anchors=[], value="100", value_literal="100", geography="unknown")
+        evidence = [dict(base, id="E1", chunk_id="CHa", summary="a", quote=body["text"], quote_start=0,
+                         value_start=body["text"].index("100"), original_institution="World Bank"),
+                    dict(base, id="E2", chunk_id="CHs", summary="b", quote=seed["text"], quote_start=0,
+                         value_start=seed["text"].index("100"), geography="Dubai")]
+        result = passes_mod.drop_valueless_copies(dict(evidence=evidence, reviews=[]))
+        self.assertEqual(result["evidence"], evidence)
+        record = validate.host_context(dict(quote=body["text"], quote_start=0, value=None), body, [heading, body])
+        for field in ("original_institution", "publication_date", "report_title", "geography"):
+            self.assertIsNone(record.get(field), field)
 
-    def test_document_context_inherits_located_attribution_institution(self):
-        heading = dict(chunk_id="CHh", kind="heading", text="CaixaBank:", location="word/document.xml/body/8")
-        first = dict(chunk_id="CHa", kind="paragraph", text="CaixaBank认为阿联酋经济韧性较强。", location="word/document.xml/body/9")
-        second = dict(chunk_id="CHb", kind="paragraph", text="非石油部门增长4.5%。", location="word/document.xml/body/10")
-        document = dict(chunks=[heading, first, second])
-        evidence = [dict(id="E1", chunk_id="CHa", quote=first["text"], quote_start=0, relation_anchors=[], summary="a",
-                         original_institution=None, attribution="CaixaBank"),
-                    dict(id="E2", chunk_id="CHb", quote=second["text"], quote_start=0, relation_anchors=[], summary="b",
-                         original_institution=None, attribution=None, value="4.5", geography="阿联酋")]
-        result = passes_mod.inherit_document_context(document, dict(evidence=evidence, reviews=[]))
-        rows = {row["id"]: row for row in result["evidence"]}
-        self.assertEqual((rows["E1"]["original_institution"], rows["E2"]["original_institution"]), ("CaixaBank", "CaixaBank"))
-
-    def test_report_heading_supplies_publication_date_for_its_institution(self):
-        heading = dict(chunk_id="CHh", kind="heading", text="世界银行：2026年10月中东北非经济展望", location="word/document.xml/body/1")
-        first = dict(chunk_id="CHa", kind="paragraph", text="世界银行预计阿联酋2027年增长5.6%。", location="word/document.xml/body/2")
-        other = dict(chunk_id="CHo", kind="heading", text="2026年9月迪拜经济简报", location="word/document.xml/body/3")
-        second = dict(chunk_id="CHb", kind="paragraph", text="IMF认为迪拜非石油经济放缓。", location="word/document.xml/body/4")
-        document = dict(chunks=[heading, first, other, second])
-        evidence = [dict(id="E1", chunk_id="CHa", quote=first["text"], quote_start=0, relation_anchors=[], summary="a",
-                         original_institution="世界银行"),
-                    dict(id="E2", chunk_id="CHb", quote=second["text"], quote_start=0, relation_anchors=[], summary="b",
-                         original_institution="IMF")]
-        rows = {row["id"]: row for row in passes_mod.inherit_document_context(document, dict(evidence=evidence, reviews=[]))["evidence"]}
-        self.assertEqual(rows["E1"]["publication_date"], "2026年10月")
-        self.assertIn(dict(chunk_id="CHh", quote=heading["text"], quote_start=0), rows["E1"]["relation_anchors"])
-        self.assertTrue(validate.anchored_source_field(rows["E1"], "publication_date"))
-        self.assertNotIn("publication_date", rows["E2"])  # the heading does not name IMF
+    def test_model_supplied_source_fields_are_kept_and_anchored_to_the_heading(self):
+        heading = dict(chunk_id="CHh", kind="heading", text="世界银行：2026年10月中东北非经济展望")
+        body = dict(chunk_id="CHa", kind="paragraph", text="预计阿联酋2027年增长5.6%。")
+        atom = dict(quote=body["text"], quote_start=0, value=None, original_institution="世界银行",
+                    publication_date="2026年10月", geography="阿联酋")
+        record = validate.host_context(atom, body, [heading, body])
+        for field in ("original_institution", "publication_date", "geography"):
+            self.assertEqual(record[field], atom[field])
+        self.assertEqual(record["report_title"], "2026年10月中东北非经济展望")
+        self.assertIn(dict(chunk_id="CHh", quote=heading["text"], quote_start=0), record["relation_anchors"])
+        self.assertTrue(validate.anchored_source_field(record, "publication_date"))
 
     def test_valueless_copy_of_numeric_claim_is_replaced_with_traceable_review(self):
         chunk = dict(chunk_id="CHa", kind="paragraph", text="迪拜酒店入住率达到180%。", location="word/document.xml/body/3")
-        document = dict(chunks=[chunk])
         base = dict(chunk_id="CHa", quote=chunk["text"], quote_start=0, relation_anchors=[], original_institution=None,
                     geography="迪拜", summary="迪拜酒店入住率达到180%")
         evidence = [dict(base, id="E1", value=None),
@@ -629,7 +598,7 @@ class ExtractionQuality(unittest.TestCase):
         passes = dict(decision="include", candidates=["E1", "E2"], reason="r")
         review = dict(chunk_id="CHa", review_receipt="0" * 64, first_pass=passes, second_pass=passes,
                       final_ids=["E1", "E2"], numeric_dispositions=[], unresolved=[])
-        result = passes_mod.inherit_document_context(document, dict(evidence=evidence, reviews=[review]))
+        result = passes_mod.drop_valueless_copies(dict(evidence=evidence, reviews=[review]))
         self.assertEqual([row["id"] for row in result["evidence"]], ["E2"])
         row, = result["reviews"]
         self.assertEqual(row["final_ids"], ["E2"])
@@ -818,12 +787,13 @@ class ExtractionQuality(unittest.TestCase):
         imf = dict(chunk_id="imf", kind="heading", text="IMF：2026年10月《世界经济展望》")
         body = dict(chunk_id="body", kind="paragraph", text="预计阿联酋经济收缩3.9%。")
         atom = dict(quote=body["text"], quote_start=0, publication_date=world_bank["text"],
-                    original_institution=None, value="3.9", value_literal="3.9%",
+                    original_institution="世界银行", value="3.9", value_literal="3.9%",
                     value_start=body["text"].index("3.9%"))
         record = validate.host_context(atom, body, [world_bank, body])
         self.assertIsNone(record["publication_date"])
         self.assertEqual(record["report_title"], "宏观经济与贫困展望")
-        record = validate.host_context(atom, body, [world_bank, imf, body])
+        record = validate.host_context(dict(atom, original_institution="IMF", publication_date="2026年10月"),
+                                       body, [world_bank, imf, body])
         self.assertEqual((record["publication_date"], record["report_title"]), ("2026年10月", "2026年10月《世界经济展望》"))
         self.assertTrue(validate.anchored_source_field(record, "publication_date"))
         self.assertEqual((record["value"], record["value_literal"]), ("3.9", "3.9%"))
@@ -843,28 +813,16 @@ class ExtractionQuality(unittest.TestCase):
         self.assertEqual(record["original_institution"], "摩根大通")
         self.assertNotIn("attribution", record)
 
-    def test_figure_one_inherits_issuer_and_explicit_caption_takes_precedence(self):
+    def test_figure_caption_issuer_is_anchored_only_when_the_model_names_it(self):
         heading = dict(chunk_id="pdmo", kind="heading", text="Public Debt Management Office：")
-        chart = dict(chunk_id="chart", kind="visual_transcription", location=IMAGE, text="| GDP总量 | -2.3% |")
-        raw = dict(quote=chart["text"], quote_start=0, original_institution=None,
-                   value="-2.3", value_literal="-2.3%", value_start=chart["text"].index("-2.3%"))
-        record = validate.host_context(raw, chart, [heading, chart])
-        self.assertEqual((record["original_institution"], record["value"]), ("Public Debt Management Office", "-2.3"))
-        annotated = dict(chart, text=chart["text"] + "\n数据来源：迪拜数据与统计机构。")
-        record = validate.host_context(raw, annotated, [heading, annotated])
-        self.assertEqual(record["original_institution"], "迪拜数据与统计机构")
+        text = "| GDP总量 | -2.3% |\n数据来源：迪拜数据与统计机构。"
+        chart = dict(chunk_id="chart", kind="visual_transcription", location=IMAGE, text=text)
+        raw = dict(quote="| GDP总量 | -2.3% |", quote_start=0, original_institution=None,
+                   value="-2.3", value_literal="-2.3%", value_start=text.index("-2.3%"))
+        self.assertIsNone(validate.host_context(raw, chart, [heading, chart])["original_institution"])
+        named = dict(raw, original_institution="迪拜数据与统计机构")
+        record = validate.host_context(named, chart, [heading, chart])
         self.assertTrue(validate.anchored_source_field(record, "original_institution"))
-        compiled = dict(chart, text=chart["text"] + "\n资料来源：Wind，作者整理")
-        record = validate.host_context(raw, compiled, [heading, compiled])
-        self.assertEqual(record["original_institution"], "Public Debt Management Office")
-
-    def test_filling_issuer_keeps_date_printed_in_the_quote(self):
-        heading = dict(chunk_id="h", kind="heading", text="穆迪维持阿联酋“Aa2”主权信用评级，评级展望为稳定：")
-        text = "穆迪2026年10月发布的报告预计2027年阿联酋经济增长4.5%。"
-        body = dict(chunk_id="b", kind="paragraph", text=text)
-        atom = dict(quote=text, quote_start=0, original_institution=None, publication_date="2026年10月")
-        record = validate.host_context(atom, body, [heading, body])
-        self.assertEqual((record["original_institution"], record["publication_date"]), ("穆迪", "2026年10月"))
 
     def test_figure_three_year_end_daily_oil_production_is_a_forecast(self):
         heading = dict(chunk_id="nbd", kind="heading", text="Emirates NBD:")

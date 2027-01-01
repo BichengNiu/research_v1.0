@@ -59,13 +59,13 @@ def current_limitations(limitations, statements, generate, path, *, evidence=Non
         except (host.ModelTransportError, host.OutputTruncated):
             raise
         except ValueError as exc:
-            message = '局限一致性复核未完成：' + str(exc)[:300]
-            return dict(identity=identity, result={"stale": {}}, failure=message), (({}, {}), message)
+            return None, (({}, {}), '局限一致性复核未完成：' + str(exc)[:300])
         return dict(identity=identity, result=result), (checked_result, None)
 
     if path.is_file() and common.load_record(path).get("identity") != identity:
         record, checked_result = check_limitations()
-        common.save_record(path, record, overwrite=True)
+        if record is not None:
+            common.save_record(path, record, overwrite=True)
         (stale, revised), failure = checked_result
     else:
         (stale, revised), failure = calls.cached(path, check_limitations, read=read)
@@ -97,7 +97,7 @@ def review_unit_groups(sections):
     return [part for group in groups for part in split(group)]
 
 
-def duplicate_notice(sections, issue, evidence):
+def duplicate_notice(sections, issue, evidence, positions=None, task=None):
     """Describe both original units of a structured duplicate finding."""
     drafts = {index: section['draft'] for index, section in enumerate(sections)}
     def source(place):
@@ -113,7 +113,8 @@ def duplicate_notice(sections, issue, evidence):
                              zip(holder['headers'], patch_mod.rendered(sentence, evidence)))
                     if 'cells' in sentence else patch_mod.rendered(sentence, evidence)[0])
             notes = ''.join('；附注：' + note for note in (sentence.get('note'), holder.get('note')) if note)
-        return f"{drafts[section]['title']} {patch_mod.place_name((section, block, claim))}：{text}{notes}"
+        where = patch_mod.place_name(holder, (section, block, claim), positions, task)
+        return f"{drafts[section]['title']} {where}：{text}{notes}"
     first = dict(section=issue['section'], block=issue['block'], claim=issue.get('claim'))
     return f"审查指出：{source(first)}；{source(issue['other'])}；{issue['problem']}"
 
@@ -132,7 +133,7 @@ def duplicate_finding(sections, issue, evidence):
                 notice=duplicate_notice(sections, issue, evidence))
 
 
-def final_duplicate_notice(sections, finding, evidence=None, judge=None):
+def final_duplicate_notice(sections, finding, evidence=None, judge=None, positions=None, task=None):
     drafts = {index: section['draft'] for index, section in enumerate(sections)}
     identities, units = [], []
     for place in finding['places']:
@@ -162,11 +163,13 @@ def final_duplicate_notice(sections, finding, evidence=None, judge=None):
             return historical
         if verdict == 'oversized':
             return historical + '；原位置现有内容的证据超出单次判断容量，未送交 AI。'
-        notice = duplicate_notice(sections, dict(finding['issue'], problem='当前两处内容已重新判断'), evidence)
+        notice = duplicate_notice(sections, dict(finding['issue'], problem='当前两处内容已重新判断'), evidence,
+                                  positions, task)
         label = ('原位置现有内容判为重复' if verdict == 'redundant' else
                  '原位置现有内容判为部分重复' if verdict == 'partial' else '原位置现有内容拿不准')
         return historical + '；' + label + '（未确认与历史位置对应）：' + notice
-    return finding['notice']
+    # Unchanged since the review, so both places still have a page position.
+    return duplicate_notice(sections, finding['issue'], evidence, positions, task)
 
 
 def review_sections(ctx, sections):

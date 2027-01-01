@@ -268,7 +268,6 @@ def attach_candidates(raw_candidates, document, visible, report_label):
 SOURCE_DATE = re.compile(r"\d{4}(?:[—–-]\d{4})?年(?:第[一二三四]季度|[上下]半年|前三季度|\d{1,2}月(?:底|末)?|底|末|全年)?"
                          r"|(?<![\d年])\d{1,2}月(?:底|末)?")
 LIST_MARKER = re.compile(r"\s*\d+[.、](?!\d)\s*")
-REPORT_MONTH = re.compile(r"\d{4}年\d{1,2}月(?:\d{1,2}日)?")
 YEAR_COLUMN = re.compile(r"\d{4}年?[A-Za-z]?")
 
 def row_label(quote):
@@ -341,21 +340,10 @@ def attach_source_context(item, chunk, chunks, visible):
         item.pop('attribution', None)
 
 
-def unique_names(text, names):
-    """Names printed in text, excluding names contained in a longer printed name."""
-    found = {name for name in names if name in text}
-    found = {name for name in found if not any(name != other and name in other for other in found)}
-    return found
-
-
-def inherit_document_context(document, bundle):
-    """Document-level host inference from the model's own accepted vocabulary.
-    A qualitative copy of a numeric record's exact claim in one block is replaced
-    by that record; an unattributed record inherits the single known institution its section
-    heading names (and that heading's single month date as publication_date when it
-    also names the record's institution), and a numeric record of unknown geography the single known
-    place named in the value's clause (or its table column header). Review receipts are re-bound to the result."""
-    evidence = [dict(row, relation_anchors=list(row.get("relation_anchors", []))) for row in bundle["evidence"]]
+def drop_valueless_copies(bundle):
+    """A qualitative copy of a numeric record's exact claim in one block is replaced
+    by that record. Review receipts are re-bound to the result."""
+    evidence = [dict(row) for row in bundle["evidence"]]
     # A qualitative copy of a numeric record's exact claim in the same block is redundant.
     numeric = defaultdict(list)
     for row in evidence:
@@ -365,41 +353,6 @@ def inherit_document_context(document, bundle):
                  if row.get("value") is None and numeric.get((row["chunk_id"], row["summary"]))}
     removed = {row["id"]: row for row in evidence if row["id"] in redundant}
     evidence = [row for row in evidence if row["id"] not in redundant]
-    institutions = {part.strip() for row in evidence for field in ("original_institution", "attribution")
-                    if common.nonempty(row.get(field)) and validate.anchored_text(row, row[field])
-                    for part in row[field].split("、") if part.strip()}
-    places = {row["geography"] for row in evidence if common.nonempty(row.get("geography"))
-              and row["geography"] != "unknown" and "、" not in row["geography"]}
-    chunks = document["chunks"]
-    by_id = {row["chunk_id"]: row for row in chunks}
-    for row in evidence:
-        heading = validate.section_heading(chunks, row["chunk_id"])
-        anchor = heading and dict(chunk_id=heading["chunk_id"], quote=heading["text"], quote_start=0)
-        if heading and not common.nonempty(row.get("original_institution")):
-            names = unique_names(heading["text"], institutions)
-            if len(names) == 1:
-                row["original_institution"], = names
-                if anchor not in row["relation_anchors"]:
-                    row["relation_anchors"].append(anchor)
-        if (heading and not common.nonempty(row.get("publication_date")) and common.nonempty(row.get("original_institution"))
-                and all(part in heading["text"] for part in row["original_institution"].split("、"))):
-            # A heading naming the record's institution and one month date titles that institution's report.
-            dates = REPORT_MONTH.findall(heading["text"])
-            if len(dates) == 1:
-                row["publication_date"], = dates
-                if anchor not in row["relation_anchors"]:
-                    row["relation_anchors"].append(anchor)
-        if row.get("geography") in (None, "unknown") and row.get("value") is not None and type(row.get("value_start")) is int:
-            header = validate.legacy_table_header(by_id[row["chunk_id"]], row["quote_start"], chunks)
-            if header is not None:
-                text = validate.header_cell(header, row["quote"], row["value_start"] - row["quote_start"]) or ""
-            elif validate.TABLE_LINE.fullmatch(row["quote"]):
-                text = ""
-            else:
-                text = value_clause(row)
-            names = unique_names(text, places)
-            if len(names) == 1:
-                row["geography"], = names
     by_chunk = defaultdict(list)
     for row in evidence:
         by_chunk[row["chunk_id"]].append(row)

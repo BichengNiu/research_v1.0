@@ -86,8 +86,6 @@ PROCESS_TOPIC = ('综合过程说明', 'Synthesis process')
 
 def review_positions(checkpoint, parsed, task):
     """Resolve saved partition and block indices through the assembled draft receipt."""
-    from research_core.document.compose import paragraph_blocks
-
     path = checkpoint / 'mapping.json'
     if not path.is_file():
         return {}
@@ -98,7 +96,7 @@ def review_positions(checkpoint, parsed, task):
         indices = {row['section'] for row in mapping.values()}
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return {}
-    blocks_by_section = {}
+    sections = {}
     for index in indices:
         if type(index) is not int or not 0 <= index < len(hashes):
             continue
@@ -107,11 +105,24 @@ def review_positions(checkpoint, parsed, task):
             record = load_record(checkpoint / f'section-{index}.json')
             section = record['result']
             if key(section) == hashes[index]:
-                blocks_by_section[index] = {
-                    row['id']: block for row, block in zip(section['candidate']['paragraphs'],
-                                                           paragraph_blocks(section['draft'], task), strict=True)
-                }
+                sections[index] = section
         except (OSError, ValueError, TypeError, KeyError, IndexError):
+            continue
+    return paragraph_positions(parsed, mapping, sections, task)
+
+
+def paragraph_positions(parsed, mapping, sections, task):
+    """{(section index, draft block): (page section number, paragraph numbers)} of an assembled draft."""
+    from research_core.document.compose import paragraph_blocks
+
+    blocks_by_section = {}
+    for index, section in sections.items():
+        try:
+            blocks_by_section[index] = {
+                row['id']: block for row, block in zip(section['candidate']['paragraphs'],
+                                                       paragraph_blocks(section['draft'], task), strict=True)
+            }
+        except (ValueError, TypeError, KeyError, IndexError):
             continue
     positions = {}
     heading = 0

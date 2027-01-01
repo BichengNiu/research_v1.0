@@ -8,11 +8,19 @@ from research_core.document.syntax import EID, ids, require
 
 
 MARKDOWN_LITERAL = re.compile(r'([\\`*_\[\]<>|])')
+# A bare web address is shown and linked as written: an escape inside one would break the link.
+WEB_ADDRESS = re.compile(r"(https?://[\w.~:/?#@!$&'*+,;=()%-]*(?:[^\W_]|[/#=&%+@()-]))")
+
+
+def escape_outside_addresses(text, marks):
+    """Backslash-escape the marks of Markdown text everywhere but inside a web address."""
+    return ''.join(part if index % 2 else marks.sub(r'\\\1', part)
+                   for index, part in enumerate(WEB_ADDRESS.split(str(text))))
 
 
 def md_literal(text):
     """External text (titles, authors, limitations, notes) as literal Markdown, safe inside table cells."""
-    return MARKDOWN_LITERAL.sub(r'\\\1', str(text))
+    return escape_outside_addresses(text, MARKDOWN_LITERAL)
 
 
 def value_pattern(row):

@@ -8,6 +8,7 @@ from research_core import document
 from research_core.common import nonempty
 from research_core.document.attribution import MAGNITUDE, scaled_amounts
 from research_core.document.calculation import calculate
+from research_core.document.compose import balanced_paragraphs
 from research_core.document.syntax import CELL_SEPARATOR
 from research_core.document.validate import unit_statement
 from research_core.validate import numeric_spans
@@ -125,9 +126,24 @@ def sentence_at(drafts, place):
     return found, group[position]
 
 
-def place_name(place):
-    section, block, claim = place
-    return f"第 {section+1} 节块 {block+1} " + ("附注" if claim is None else f"项 {claim+1}")
+def place_name(block, place, positions=None, task=None):
+    """Where a reader finds a draft sentence or table row: the page's section, paragraph and sentence or row."""
+    section, number, claim = place
+    position = (positions or {}).get((section, number))
+    if position is None:
+        return "审查时位置（无当前页面段号）"
+    heading, paragraphs = position
+    paragraph = paragraphs[-1]  # a note stays with the last part of a split paragraph
+    if claim is not None:
+        metric = "han_characters" if task["language"].lower().startswith("zh") else "words"
+        # A long paragraph is published in parts; count the sentence within the part that holds it.
+        for paragraph, part in zip(paragraphs, balanced_paragraphs(block, metric)):
+            size = len(claim_slots(part))
+            if claim < size:
+                break
+            claim -= size
+    where = (f"第{heading}节" if heading else "") + f"第{paragraph}段"
+    return where + ("附注" if claim is None else f"第{claim+1}{'行' if block.get('kind') == 'table' else '句'}")
 
 
 def sentences(drafts):

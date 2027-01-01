@@ -26,6 +26,7 @@ class SynthesisContext:
     generate: Callable
     root: Path
     previous_large: Path | None = None
+    committed: bool = False  # the sections are only checked against their receipt: nothing asked or rewritten
 
     @property
     def ids(self):

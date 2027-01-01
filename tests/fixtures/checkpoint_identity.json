@@ -1,5 +1,5 @@
 {
-  "extract/db052df1f987f8b0b43b71bd8775c721a8c4f8e01811bd265085c9b88a93751d/0.json": null,
+  "extract/0c961440b11a859db38c099ca854c3d1ecfe5f8a870ebccf420a4584f5abd07a/0.json": null,
   "synthesis/abstract-review/6a1f07a3878700d6cfc0b0aa63d21957280cbbb5d4c486cdb72936af61c0bd6d/draft.json": null,
   "synthesis/abstract-review/6a1f07a3878700d6cfc0b0aa63d21957280cbbb5d4c486cdb72936af61c0bd6d/receipt.json": "6a1f07a3878700d6cfc0b0aa63d21957280cbbb5d4c486cdb72936af61c0bd6d",
   "synthesis/abstract-review/6a1f07a3878700d6cfc0b0aa63d21957280cbbb5d4c486cdb72936af61c0bd6d/review-A.json": null,
@@ -21,6 +21,7 @@
   "synthesis/review-unit-0/803612f01101ea89a827b20c86c5aba1c0317cd96d02237d588a90872c877dc0/review-A.json": null,
   "synthesis/review-unit-0/803612f01101ea89a827b20c86c5aba1c0317cd96d02237d588a90872c877dc0/verdict.json": null,
   "synthesis/review-unit-0/803612f01101ea89a827b20c86c5aba1c0317cd96d02237d588a90872c877dc0/verify-A.json": null,
+  "synthesis/sealed.json": ["597d3f97e7c5fe3215c8f679d321719e0f276c1e4d9273c20c84424597b44c78", "abstract-evidence-1"],
   "synthesis/section-0.json": "84881507fd48737fec7c68bcf7c90f52aadd7065aab49ce62fbc6fd40662f84e",
   "synthesis/section-1.json": "d0ea4067b960510dda75f30c039a6612b79588ba1d0ddf904c1930765f8958f6",
   "synthesis/semantic-repair-0/repairs/b876c26267a04e401bafa0b50f54fc65dcd717091bc8d08e9ad5ff00179cfc4d.json": null,

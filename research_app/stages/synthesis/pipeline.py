@@ -2,7 +2,7 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from itertools import product
 import re
@@ -11,7 +11,7 @@ from research_core import common
 from research_core import information
 from research_core import increments
 from research_core import document
-from research_core.document.review import without_review_locations, without_review_partition
+from research_core.document.review import paragraph_positions, without_review_locations, without_review_partition
 from research_core.document.syntax import DUPLICATE_PREFIX
 from research_app import calls, host, projects, references
 from research_app.stages.synthesis import collaboration
@@ -93,6 +93,8 @@ def build_section(item, generate, prior=None, *, ctx, outline, revision):
     identity = common.key(["structured-section-1", collaboration.execution_key(generate), section_instructions,
                            section_payload, books])
     cached = section_path.is_file()
+    if ctx.committed and not (cached and common.load_record(section_path)["identity"] == identity):
+        raise collaboration.CheckpointCorrupt(UNRECORDED)
     inherited = not cached and affected is not None and affected != index
     if cached:
         record = common.load_record(section_path)
@@ -181,6 +183,8 @@ def merge_with_repairs(ctx, candidate_sections, outline, review_notes):
 
 
 def save_sections(ctx, sections):
+    if ctx.committed:
+        return
     root = ctx.root
     for index, section in enumerate(sections):
         path = root / f"section-{index}.json"
@@ -507,18 +511,20 @@ def global_audit(ctx, outline, sections, merged):
         except (host.ModelTransportError, host.OutputTruncated):
             raise
         except ValueError as exc:
-            found = [dict(sections=[0], problem="全局审查输出未通过格式校验，待研究者复核：" + str(exc)[:300])]
+            # Not saved: a failed audit is not a result.
+            return None, [dict(sections=[0], problem="全局审查输出未通过格式校验，待研究者复核：" + str(exc)[:300])]
         return dict(identity=identity, issues=found), found
 
     if issue_path.is_file() and common.load_record(issue_path).get("identity") != identity:
         record, issues = audit_global()
-        common.save_record(issue_path, record, overwrite=True)
+        if record is not None:
+            common.save_record(issue_path, record, overwrite=True)
     else:
         issues = calls.cached(issue_path, audit_global, read=read_global, reused=generate)
     return issues, common.key(dict(identity=identity, issues=issues))
 
 
-def record_duplicates(ctx, outline, sections, judged, uncertain):
+def record_duplicates(ctx, outline, sections, judged, uncertain, positions=None):
     """Record suspected numeric duplicates without changing the draft."""
     drafts = {index: section["draft"] for index, section in enumerate(sections)}
     titles = {index: row["title"] for index, row in enumerate(outline["sections"])}
@@ -531,11 +537,43 @@ def record_duplicates(ctx, outline, sections, judged, uncertain):
                   'AI 未返回判断' if row['verdict'] is None else 'AI 无法确定' if row['verdict'] == 'uncertain' else '')
         def source(unit):
             notes = ''.join(f"；附注：{note}" for note in (unit['note'], unit['block_note']) if note)
-            return f"{unit['title']} {patch_mod.place_name(unit['place'])}：{unit['text']}{notes}"
+            section, number, _ = unit['place']
+            where = patch_mod.place_name(drafts[section]['blocks'][number], unit['place'], positions, ctx.task)
+            return f"{unit['title']} {where}：{unit['text']}{notes}"
         uncertain.append(f"{label}：{source(a)}；{source(b)}；"
                          f"相同数值：{'、'.join(row['numbers'])}；{reason}")
         recorded[frozenset((a['place'], b['place']))] = len(uncertain) - 1
     return recorded
+
+
+def record_notices(ctx, outline, sections, merged, judged, duplicates):
+    """Write the numeric duplicate checklist for the final sections, without changing the draft."""
+    uncertain = []
+    # Places are named as the review page counts them, in the merged body that is about to be compiled.
+    positions = paragraph_positions(document.parse_document(merged[5], zh=ctx.zh),
+                                    plan_mod.assemble_sections(outline, sections, ctx.evidence)[2],
+                                    dict(enumerate(sections)), ctx.task)
+    # Review and revision can change sentences: only pairs not judged before are asked about.
+    recorded = record_duplicates(ctx, outline, sections, judged, uncertain, positions)
+    def judge_changed(units):
+        prompt = ('Judge whether the two supplied current draft units repeat the same assertion. Return only '
+                  '{"verdicts":[{"pair":1,"verdict":"redundant"}]}; verdict is redundant, analysis, '
+                  'partial, different, or uncertain. Mark partial when a fact repeats but either unit has unique '
+                  'fields. Use each unit’s cited evidence to distinguish scopes and preserve substantive analysis.')
+        return deduplicate_mod.judge(ctx, units, [(0, 1)], prompt=prompt)[0]
+    for finding in duplicates:
+        notice = review_mod.final_duplicate_notice(sections, finding, ctx.evidence, judge_changed,
+                                                   positions, ctx.task)
+        if notice:
+            pair = frozenset((place['section'], place['block'], place.get('claim')) for place in finding['places'])
+            if pair in recorded and not notice.startswith('原审查位置已变化或失效'):
+                uncertain[recorded[pair]] += '；' + notice
+            else:
+                uncertain.append(notice)
+                if not notice.startswith('原审查位置已变化或失效'):
+                    recorded[pair] = len(uncertain) - 1
+    common.save_record(ctx.root / "numeric-duplicate-notices.json", dict(notes=list(dict.fromkeys(uncertain))),
+                       overwrite=True)
 
 
 def verify_global_repairs(ctx, index, before, after, issues, numbers):
@@ -576,7 +614,7 @@ def verify_global_repairs(ctx, index, before, after, issues, numbers):
         except (host.ModelTransportError, host.OutputTruncated):
             raise
         except ValueError:
-            result, checks = {"checks": {}}, {}
+            return None, {}
         return dict(identity=identity, result=result), checks
     def read(record):
         if record["identity"] != identity:
@@ -637,7 +675,79 @@ def apply_audit(ctx, outline, sections, merged, issues, review_notes):
     return sections, merged, resolved
 
 
-def finish(ctx, outline, sections, merged, review_notes, review_opinions, issues, audit_key, resolved):
+# Raised as CheckpointCorrupt: resuming cannot change the outcome, so the researcher starts a new synthesis.
+MERGE_MISMATCH = "分节合并凭据与实际稿件不一致"
+UNRECORDED = "旧版综合断点缺少当时的步骤记录或回复，无法在不调用 AI 的情况下核对已提交稿件"
+MERGE_FIELDS = ("paragraphs", "section_paths", "section_hashes")
+
+
+def sealed_draft(ctx, seal):
+    """The committed draft, or None when none was saved with its receipt.
+
+    sealed.json is the committed state: the draft, its merge receipt and what its closing stage was written from.
+    Records are checked before anything is asked or written, and an interrupted write of mapping.json is completed
+    from it. The sections are final. Only a new abstract protocol rebuilds, and then only the closing stage.
+    """
+    path, receipt_path = ctx.root / "sealed.json", ctx.root / "mapping.json"
+    if not path.is_file():
+        return None
+    try:
+        sealed = common.load_record(path)
+        saved = common.load_record(receipt_path) if receipt_path.is_file() else None
+        receipt, (inputs, protocol) = sealed["receipt"], sealed["identity"]
+        draft = {name: sealed[name] for name in ("candidate", "markdown")}
+        closing = sealed["closing"]
+        sections = [common.load_record(ctx.root / name)["result"] for name in receipt["section_paths"]]
+        intact = (common.key(draft) == receipt["draft_hash"]
+                  and [common.key(section) for section in sections] == receipt["section_hashes"])
+        if saved != receipt:
+            # Interrupted when the receipt is absent, or is still the one archived just before it was replaced.
+            prior = saved and ctx.root / "mapping-revisions" / f"{saved.get('abstract_identity')}.json"
+            if saved is None or prior.is_file() and common.load_record(prior) == saved:
+                if not intact:
+                    raise collaboration.CheckpointCorrupt("综合封存断点不完整：缺少封存凭据，且无法按封存稿核对补写")
+                common.save_record(receipt_path, receipt, overwrite=True)
+                saved = receipt
+        same_merge = all(saved[field] == receipt[field] for field in MERGE_FIELDS)
+        same_draft = saved["draft_hash"] == receipt["draft_hash"]
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise collaboration.CheckpointCorrupt("综合封存断点已损坏") from exc
+    if inputs != seal[0]:
+        raise collaboration.CheckpointCorrupt("综合输入与已提交稿件不一致")
+    rebuild = protocol != seal[1]
+    if not intact or not same_merge or not (rebuild or same_draft):
+        raise collaboration.CheckpointCorrupt(MERGE_MISMATCH)
+    if not rebuild:
+        return sealed["candidate"], sealed["markdown"]
+    outline = plan_mod.synthesis_outline(replace(ctx, generate=unasked(ctx.generate)), ctx.root / "outline.json")
+    return finish(ctx, outline, sections, merged_validation(ctx, sections, outline), seal=seal, **closing)
+
+
+def unasked(generate):
+    """The model call of a step that may only replay: a saved reply is returned, nothing is sent."""
+    return calls.replay_only(generate, partial(collaboration.CheckpointCorrupt, UNRECORDED))
+
+
+def records_only(ctx):
+    """A draft committed before it was saved with its receipt: rebuilt from its records and saved replies only.
+
+    Returns the context of that rebuild and the model call of its abstract.
+    """
+    try:
+        receipt = common.load_record(ctx.root / "mapping.json")
+        hashes = [common.key(common.load_record(ctx.root / name)["result"]) for name in receipt["section_paths"]]
+        intact = hashes == receipt["section_hashes"]
+        concluded = list((ctx.root / "abstract-review").glob(receipt.get("abstract_identity", "*") + "/receipt.json"))
+    except (ValueError, KeyError, TypeError) as exc:
+        raise collaboration.CheckpointCorrupt("综合封存断点已损坏") from exc
+    if not intact:
+        raise collaboration.CheckpointCorrupt(MERGE_MISMATCH)
+    replay = unasked(ctx.generate)
+    # A concluded abstract review may be redone under a new protocol; an unconcluded one can only be replayed.
+    return replace(ctx, committed=True, generate=replay), ctx.generate if concluded else replay
+
+
+def finish(ctx, outline, sections, merged, review_notes, review_opinions, issues, audit_key, resolved, seal):
     """Write the abstract while the limitations are checked, then compile and validate the candidate."""
     task, evidence, books, payload, generate, root, zh = (
         ctx.task, ctx.evidence, ctx.books, ctx.payload, ctx.generate, ctx.root, ctx.zh)
@@ -663,7 +773,7 @@ def finish(ctx, outline, sections, merged, review_notes, review_opinions, issues
     previous = common.load_record(receipt_path) if receipt_path.exists() else None
     if previous is not None:
         if {k: v for k, v in previous.items() if k not in {"draft_hash", "abstract_identity"}} != receipt:
-            raise ValueError("分节合并凭据与实际稿件不一致")
+            raise collaboration.CheckpointCorrupt(MERGE_MISMATCH)
         if "abstract_identity" not in previous:
             # Bind a legacy receipt before a new abstract checkpoint can be created.
             # Multiple completed checkpoints cannot identify which one produced it.
@@ -682,10 +792,11 @@ def finish(ctx, outline, sections, merged, review_notes, review_opinions, issues
     abstract_payload['unresolved_review_findings'] = [*review_opinions, *notes]
     audit = {}
     withheld = [text for text in draft["limitations"] if text.startswith("扣下：")]
+    # Unit notices are program-owned and re-derived at compilation, not judged for currency.
+    editable = [text for text in draft["limitations"] if not text.startswith((document.UNIT_PREFIX[zh], "扣下："))]
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="research-limitations") as pool:
-        # Unit notices are program-owned and re-derived at compilation, not judged for currency.
-        limitations_check = pool.submit(review_mod.current_limitations, [
-            text for text in draft["limitations"] if not text.startswith((document.UNIT_PREFIX[zh], "扣下："))], statements, generate,
+        limitations_check = pool.submit(review_mod.current_limitations, editable, statements,
+                                        unasked(generate) if ctx.committed else generate,
                                         root / "limitations.json", evidence=context, retained=[*review_opinions, *notes],
                                         task=task, sections=summaries)
         try:
@@ -747,7 +858,7 @@ def finish(ctx, outline, sections, merged, review_notes, review_opinions, issues
     old_identity = previous.get("abstract_identity") if previous else None
     if any(value is not None and (not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value))
            for value in (identity, old_identity)):
-        raise ValueError("分节合并凭据与实际稿件不一致")
+        raise collaboration.CheckpointCorrupt(MERGE_MISMATCH)
     changed = bool(identity and old_identity and identity != old_identity)
     archive = root / "mapping-revisions"
     prior_version = archive / (identity + ".json") if changed else None
@@ -755,7 +866,7 @@ def finish(ctx, outline, sections, merged, review_notes, review_opinions, issues
     if check is not None:
         if (check.get("abstract_identity", identity) != identity
                 or {k: v for k, v in check.items() if k not in {"draft_hash", "abstract_identity"}} != receipt):
-            raise ValueError("分节合并凭据与实际稿件不一致")
+            raise collaboration.CheckpointCorrupt(MERGE_MISMATCH)
         previous_notes = dict.fromkeys(tuple(map(strip_locations, review_notes))
                                        for strip_locations in (without_review_partition, without_review_locations))
         for process_notes, version in product(previous_notes, (None, "partition", "local", "original")):
@@ -765,19 +876,27 @@ def finish(ctx, outline, sections, merged, review_notes, review_opinions, issues
                 legacy_finding(issue, summaries=summaries, version=version, **location_args) for issue in open_issues]
             candidate, markdown = compile_final(legacy, process_notes)
         if check["draft_hash"] != common.key(dict(candidate=candidate, markdown=markdown)):
-            raise ValueError("分节合并凭据与实际稿件不一致")
+            raise collaboration.CheckpointCorrupt(MERGE_MISMATCH)
     document.validate_candidate(candidate, document.parse_document(markdown, zh=zh), evidence, task)
     if previous is None or changed:
         if changed:
             old_path = archive / (old_identity + ".json")
             if old_path.exists():
                 if common.load_record(old_path) != previous:
-                    raise ValueError("分节合并凭据与实际稿件不一致")
+                    raise collaboration.CheckpointCorrupt(MERGE_MISMATCH)
             else:
                 common.save_record(old_path, previous)
         receipt["draft_hash"] = common.key(dict(candidate=candidate, markdown=markdown))
         if identity:
             receipt["abstract_identity"] = identity
+    else:
+        receipt = previous
+    # One atomic write commits the draft with its receipt; mapping.json is then written, or restored, from it.
+    closing = dict(review_notes=review_notes, review_opinions=review_opinions, issues=issues, audit_key=audit_key,
+                   resolved=sorted(resolved))
+    common.save_record(root / "sealed.json", dict(identity=seal, candidate=candidate, markdown=markdown,
+                                                  receipt=receipt, closing=closing), overwrite=True)
+    if receipt != previous:
         common.save_record(receipt_path, receipt, overwrite=changed)
     return candidate, markdown
 
@@ -785,10 +904,20 @@ def finish(ctx, outline, sections, merged, review_notes, review_opinions, issues
 def run(ctx):
     """Sectioned synthesis in order: outline, sections, review and merge, global audit, repairs, abstract."""
     revision = revision_of(ctx)
+    seal = [common.key([ctx.payload, ctx.books, collaboration.execution_key(ctx.generate)]),
+            collaboration.SYNTHESIS_ABSTRACT_PROTOCOL]
+    if sealed := sealed_draft(ctx, seal):
+        return sealed
+    closing_ctx = ctx
+    if (ctx.root / "mapping.json").is_file():
+        ctx, abstract_generate = records_only(ctx)
+        closing_ctx = replace(ctx, generate=abstract_generate)
     outline = plan_mod.synthesis_outline(ctx, ctx.root / "outline.json")
     sections = build_sections(ctx, outline, revision)
-    judged, uncertain, review_notes = {}, [], []
-    record_duplicates(ctx, outline, sections, judged, [])
+    judged, review_notes = {}, []
+    # Duplicate notices never enter the draft: a committed run keeps the checklist it was committed with.
+    if not ctx.committed:
+        record_duplicates(ctx, outline, sections, judged, [])
     sections, merged, notes, review_opinions, duplicates = review_and_merge(ctx, outline, sections)
     review_notes += notes
     save_sections(ctx, sections)
@@ -798,28 +927,11 @@ def run(ctx):
             duplicates.append(review_mod.duplicate_finding(sections, dict(issue, section=issue['sections'][0]),
                                                            ctx.evidence))
     sections, merged, resolved = apply_audit(ctx, outline, sections, merged, issues, review_notes)
-    # Review and revision can change sentences: only pairs not judged before are asked about.
-    recorded = record_duplicates(ctx, outline, sections, judged, uncertain)
-    def judge_changed(units):
-        prompt = ('Judge whether the two supplied current draft units repeat the same assertion. Return only '
-                  '{"verdicts":[{"pair":1,"verdict":"redundant"}]}; verdict is redundant, analysis, '
-                  'partial, different, or uncertain. Mark partial when a fact repeats but either unit has unique '
-                  'fields. Use each unit’s cited evidence to distinguish scopes and preserve substantive analysis.')
-        return deduplicate_mod.judge(ctx, units, [(0, 1)], prompt=prompt)[0]
-    for finding in duplicates:
-        notice = review_mod.final_duplicate_notice(sections, finding, ctx.evidence, judge_changed)
-        if notice:
-            pair = frozenset((place['section'], place['block'], place.get('claim')) for place in finding['places'])
-            if pair in recorded and not notice.startswith('原审查位置已变化或失效'):
-                uncertain[recorded[pair]] += '；' + notice
-            else:
-                uncertain.append(notice)
-                if not notice.startswith('原审查位置已变化或失效'):
-                    recorded[pair] = len(uncertain) - 1
-    common.save_record(ctx.root / "numeric-duplicate-notices.json", dict(notes=list(dict.fromkeys(uncertain))),
-                       overwrite=True)
+    if not ctx.committed:
+        record_notices(ctx, outline, sections, merged, judged, duplicates)
     save_sections(ctx, sections)
-    return finish(ctx, outline, sections, merged, review_notes, review_opinions, issues, audit_key, resolved)
+    return finish(closing_ctx, outline, sections, merged, review_notes, review_opinions, issues, audit_key, resolved,
+                  seal)
 
 
 def synthesis_job(folder, state, generate):

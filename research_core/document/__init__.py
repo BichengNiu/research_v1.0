@@ -1,12 +1,12 @@
 """Public API of the synthesis document: parsing, composition, validation, publication and reuse."""
 from research_core.document.syntax import CITE, EID, GROUP, OMISSION_PREFIX, SCHEMA, UNIT_PREFIX, block_lines, check_inline_syntax, chinese_number, count_length, parse_document, strings
-from research_core.document.values import known, periods, release_date, stated_values
+from research_core.document.values import escape_outside_addresses, known, md_literal, periods, release_date, stated_values
 from research_core.document.attribution import amount_tokens, names_institution, relay, validate_claim_support
 from research_core.document.claims import CLAIM_EDGE, InvalidAbstract, block_claim_groups, claim_groups, draft_fields, draft_text, markdown_text, validate_abstract, validate_review
 from research_core.document.compose import PARAGRAPH_LIMIT, balanced_groups, claim_breaks, compile_block, compile_body, paragraph_blocks, prose_parts, render_abstract, render_claims
 from research_core.document.review import REVIEW_DISCLOSURE, REVIEW_PREFIX, TRACKED_FINDING, finding_text, limitation_groups, located, reconcile_review, review_notice, without_internal, without_resolved_losses
 from research_core.document.coverage import compile_draft, complete_draft, covered_evidence, current_disclosures, omission_notice, required_importance
-from research_core.document.publication import cited_institutions, render_publication
+from research_core.document.publication import cited_institutions, processing_notices, render_publication
 from research_core.document.validate import validate_candidate, validate_publication
 from research_core.document.handoff import _reuse, duplicate_notices_markdown, finish, prepare, prepare_snapshot, reuse, task_config, upstream
 
@@ -64,6 +64,9 @@ __all__ = [
     "release_date",
     "render_abstract",
     "render_claims",
+    "processing_notices",
+    "md_literal",
+    "escape_outside_addresses",
     "render_publication",
     "required_importance",
     "reuse",

@@ -441,7 +441,6 @@ def anchored_text(atom, value, extra=()):
 
 
 PUBLICATION_DATE = re.compile(r"(?P<year>[0-9]{4})(?:年(?:(?P<month>[0-9]{1,2})月(?:(?P<day>[0-9]{1,2})日)?)?|-(?P<iso_month>[0-9]{2})(?:-(?P<iso_day>[0-9]{2}))?)?")
-REPORT_DATE = re.compile(r"[0-9]{4}年[0-9]{1,2}月(?:[0-9]{1,2}日)?")
 GENERIC_INSTITUTIONS = {"报告", "该报告", "本报告", "机构", "report", "the report", "unknown"}
 
 
@@ -780,7 +779,6 @@ def host_context(e, chunk, chunks, *, table_header_anchor=_HEADER_UNSET):
     exact table header anchor, the section heading anchor for provenance printed
     only there, and numeric bounds. chunks are in reading order. Returns a new record."""
     e = dict(e)
-    model_institution = nonempty(e.get('original_institution'))
     if e.get('publication_date') is not None and not valid_publication_date(e['publication_date']):
         e['publication_date'] = None
     header = (table_header(chunk, e.get('quote_start'), chunks)
@@ -790,35 +788,23 @@ def host_context(e, chunk, chunks, *, table_header_anchor=_HEADER_UNSET):
     if header is not None and header not in anchors:
         anchors.append(header)
     e['relation_anchors'] = anchors
+    # Source fields are the model's judgement; the host only anchors the ones it supplied.
     heading = section_heading(chunks, chunk['chunk_id'])
     if heading:
         institution, title = heading_provenance(heading)
         anchor = dict(chunk_id=heading['chunk_id'], quote=heading['text'], quote_start=0)
-        current = e.get('original_institution')
-        if institution and not nonempty(current):
-            e['original_institution'] = institution
-        current = e.get('original_institution')
-        if institution and current == institution:
-            if title and not nonempty(e.get('report_title')):
-                e['report_title'] = title
-            dates = REPORT_DATE.findall(title or '')
-            if not e.get('publication_date') and len(dates) == 1 and valid_publication_date(dates[0]):
-                e['publication_date'] = dates[0]
+        if institution and e.get('original_institution') == institution and title and not nonempty(e.get('report_title')):
+            e['report_title'] = title
         for k in (*SOURCE_TEXT_FIELDS, 'report_title', 'attribution'):
             if nonempty(e.get(k)) and anchored_text(dict(e, quote=heading['text'], relation_anchors=[]), e[k]):
                 if anchor not in anchors:
                     anchors.append(anchor)
-    if chunk['kind'] == 'visual_transcription':
+    if chunk['kind'] == 'visual_transcription' and nonempty(issuer := e.get('original_institution')):
         caption = re.search(r'(?:数据来源|图表来源|资料来源)[：:]\s*([^。；;\n]+)', chunk['text'])
-        if caption:
-            issuer = caption[1].strip()
-            # Only a single named source is an issuer; 「Wind，作者整理」 lists compilers.
-            if (not model_institution and issuer.casefold() not in GENERIC_INSTITUTIONS
-                    and not re.search(r'[，,、；;/]|整理|公开资料|公告', issuer)):
-                e['original_institution'] = issuer
-                anchor = dict(chunk_id=chunk['chunk_id'], quote=caption[0], quote_start=caption.start())
-                if anchor not in anchors:
-                    anchors.append(anchor)
+        if caption and issuer in caption[1]:
+            anchor = dict(chunk_id=chunk['chunk_id'], quote=caption[0], quote_start=caption.start())
+            if anchor not in anchors:
+                anchors.append(anchor)
     if e.get('value') is not None:
         if e.get('reference_period') in (None, 'unknown'):
             if period := numeric_reference_period(e):

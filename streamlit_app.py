@@ -25,7 +25,8 @@ from research_core import analyze
 from research_core import increments
 from research_core import ingest
 from research_core import document
-from research_core.document.review import review_positions, without_review_locations
+from research_core.document.review import review_positions, without_internal, without_review_locations
+from research_core.document.syntax import NOTE
 from research_app.stages import analysis as analysis_mod
 from research_app.stages import selection as selection_mod
 from research_app.stages.synthesis import context as context_mod
@@ -1598,6 +1599,16 @@ def readable_review(text, numbers, by_id, language, positions=None):
     return readable_text(text, numbers, by_id)
 
 
+def literal_text(text):
+    """Model and source text shown as written: its punctuation makes no image, link, formula or emphasis."""
+    return document.escape_outside_addresses(document.md_literal(" ".join(text.split())), re.compile(r"([$~#])"))
+
+
+def no_formulas(markdown):
+    """Compiled Markdown already keeps model text literal except for the marks Streamlit reads as math or strikes."""
+    return document.escape_outside_addresses(markdown, re.compile(r"(?<!\\)([$~])"))
+
+
 def paragraph_label(pid):
     return f"第 {int(pid[1:])} 段"
 
@@ -1675,23 +1686,35 @@ def draft_view(folder, state, *, current=None):
         show_service_changes(state.get("service_changes", []))
         source_notice("候选稿 · ")
         text = (work / "candidate.md").read_text(encoding="utf-8")
+        zh = language.lower().startswith("zh")
+        request = common.load_record(work / "request.json")
+        parsed = document.parse_document(text, zh=zh)
+        positions = review_positions(folder / "checkpoints" / run / "large", parsed, request["task"])
         current = document.without_resolved_losses(view["limitations"], view["dispositions"])
         open_notes = [x for x in current if x.startswith(collaboration_mod.OPEN_PREFIX)]
         discarded = [x for x in current if x not in open_notes
                      and ("保留原稿：" in x or "已保留复核前原稿：" in x)]
-        checkpoint = folder / "checkpoints" / run / "large"
-        positions = {}
-        if (open_notes or discarded) and (checkpoint / "mapping.json").is_file():
-            parsed = document.parse_document(text, zh=language.lower().startswith("zh"))
-            positions = review_positions(checkpoint, parsed, state["task"])
+        # Everything else published under 局限与说明: withheld sentences, omitted important facts.
+        # Doubted units have their own notice below.
+        unit_prefix = document.UNIT_PREFIX[zh]
+        other = [x for x in current if x not in open_notes and x not in discarded and not x.startswith(unit_prefix)]
+        # Publication adds its processing statements to these limitations; show them before delivery too.
+        other += document.processing_notices(view, by_id, request["input"], zh)
+        # Numbered as publication numbers them, so a marker in a paragraph finds its text in the preview.
+        noted = {note["id"] for note in view["notes"] if without_internal(note["text"])}
+        note_numbers = {nid: number for number, nid in enumerate(
+            [nid for nid in NOTE.findall(parsed["text"]) if nid in noted], 1)}
+        def listed(notes, prefix=""):
+            return "\n".join("- " + literal_text(readable_review(
+                note.removeprefix(prefix), numbers, by_id, language, positions)) for note in notes)
         pending = []
         if open_notes:
             pending.append(f"AI 复核仍有 {len(open_notes)} 条未决意见，请核对后修订相关段落或确认交付：\n\n"
-                           + "\n".join("- " + readable_review(x.removeprefix(collaboration_mod.OPEN_PREFIX),
-                                                              numbers, by_id, language, positions) for x in open_notes))
+                           + listed(open_notes, collaboration_mod.OPEN_PREFIX))
         if discarded:
-            pending.append("**修订校验结果**\n\n" + "\n".join(
-                "- " + readable_review(note, numbers, by_id, language, positions) for note in discarded))
+            pending.append("**修订校验结果**\n\n" + listed(discarded))
+        if other:
+            pending.append("**局限与说明（随稿发布）**\n\n" + listed(other))
         if pending:
             st.warning("**待复核事项**\n\n" + "\n\n".join(pending))
         diagnostics = [note for note in open_notes if document.review_notice(note) != note] + discarded
@@ -1702,10 +1725,17 @@ def draft_view(folder, state, *, current=None):
     if checklist.is_file():
         content = checklist.read_bytes()
         with st.expander('疑似重复清单'):
-            st.markdown(content.decode('utf-8'))
+            st.markdown("\n".join(line if re.fullmatch(r"# 疑似重复清单|## \d+|", line) else literal_text(line)
+                                  for line in content.decode('utf-8').splitlines()))
             st.download_button('下载疑似重复清单', content, file_name='duplicate-notices.md',
                                mime='text/markdown', key='duplicate-notices-' + run)
     unit_doubt_notice(by_id.values(), dict(library_source_titles(folder.parents[1])))
+    if not published:
+        # The same call confirmation makes, so what is read here is what will be delivered.
+        delivery = document.render_publication(view, parsed, by_id, request["task"], request["input"],
+                                               review_positions=positions)[0]
+        with st.expander("交付稿预览"):
+            st.markdown(no_formulas(delivery))
     rows = view["paragraphs"]
     units = {unit["id"]: unit for unit in view["units"]}
     left, right = st.columns([2, 3])
@@ -1716,34 +1746,38 @@ def draft_view(folder, state, *, current=None):
             sections = []
             for line in text.splitlines():
                 if line.startswith("#"):
-                    sections.append([re.sub(r"<[^>]*>", "", line.lstrip("# ")), []])
+                    sections.append([line.lstrip("# "), []])
                 elif sections:
                     sections[-1][1].append(line)
-            section = st.radio("逻辑提纲", range(len(sections)), format_func=lambda index: sections[index][0],
+            section = st.radio("逻辑提纲", range(len(sections)),
+                               format_func=lambda index: literal_text(
+                                   re.sub(r"\\([\\`*_\[\]<>|])", r"\1", sections[index][0])),
                                label_visibility="collapsed", key="section-" + run)
-            safe_text = re.sub(r"<[^>]*>", "", "\n".join(sections[section][1]))
+            safe_text = "\n".join(sections[section][1])
         else:
             labels = {}
             title = ""
             for line in text.splitlines():
                 if line.startswith("#"):
-                    title = re.sub(r"<[^>]*>", "", line.lstrip("# "))
+                    title = literal_text(line.lstrip("# "))
                 elif marker := re.fullmatch(r"<!-- (P[0-9]{3,}) -->", line):
                     pid = marker[1]
                     labels[pid] = f"{paragraph_label(pid)} · {title}" if title else paragraph_label(pid)
             paragraph = st.radio("逻辑提纲", [row["id"] for row in rows], format_func=labels.__getitem__,
                                  label_visibility="collapsed", key="para-" + run)
-            safe_text = re.sub(r"<[^>]*>", "", text)
+            safe_text = re.sub(r"<!--.*?-->", "", text)
             if paragraph and (match := re.search(
                     r"<!--\s*" + re.escape(paragraph) + r"\s*-->\s*(.*?)(?=\n\s*(?:<!-- P|#)|\Z)", text, flags=re.S)):
                 safe_text = match[1]
+            safe_text = NOTE.sub(lambda note: "" if note[1] not in note_numbers else
+                                 f"〔注{note_numbers[note[1]]}〕" if zh else f"[n{note_numbers[note[1]]}]", safe_text)
     with right:
         if published:
             with st.container(horizontal=True, vertical_alignment="bottom", gap="small"):
                 paragraph = st.selectbox("查看引用", [row["id"] for row in rows], format_func=paragraph_label,
                                          key="para-" + run, width=260)
                 paragraph_evidence(rows, units, paragraph, numbers, by_id, state, run)
-        st.markdown(readable_text(safe_text, numbers, by_id))
+        st.markdown(no_formulas(readable_text(safe_text, numbers, by_id)))
         if not published:
             paragraph_evidence(rows, units, paragraph, numbers, by_id, state, run)
 
@@ -1976,7 +2010,13 @@ def project_job_status(folder, state):
         live_status(folder, key, shared=bool(state.get("shared_library")))
     elif phase == "blocked":
         retry = state.get("retry") or ""
-        if retry in {"synthesis_queued", "publish_queued", library_projects.SELECTION_JOB} or retry.startswith("analysis_"):
+        if state.get("error_type") == "CheckpointCorrupt":
+            revision = "".join(f"「{literal_text(row['note'])}」" for row in state.get("feedback") or [])
+            blocked_notice(state, "无法继续本次综合：",
+                           "继续运行不会修复，也不会自动重建。请点击「返回已选信息」后重新开始综合；原件与已选信息不受影响，"
+                           "但会重新调用 AI"
+                           + (f"，本次的修订意见{revision}和尚未交付的上一版稿件不会带过去，请先记下。" if revision else "。"))
+        elif retry in {"synthesis_queued", "publish_queued", library_projects.SELECTION_JOB} or retry.startswith("analysis_"):
             blocked_notice(state, "已暂停：", f"已完成的步骤已保存。恢复服务后可点击「{resume_label(retry)}」。")
 
 
@@ -2724,7 +2764,11 @@ def shared_project_page(pid):
             project_job_status(folder, state)
         elif retry in synthesis_phases:
             project_job_status(folder, state)
-            resume_run(folder, state, back=("返回已选信息", partial(transition, folder, state, "evidence_review", error=None)))
+            back = ("返回已选信息", partial(transition, folder, state, "evidence_review", error=None))
+            if state.get("error_type") != "CheckpointCorrupt":
+                resume_run(folder, state, back=back)
+            elif st.button(back[0], type="primary"):
+                back[1]()
         history = state["history"]
         if history and phase != "draft_review":
             index = len(history) - 1
