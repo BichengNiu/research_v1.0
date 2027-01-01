@@ -407,7 +407,7 @@ class TransferContracts(unittest.TestCase):
             row["payload"] = storage.encode(event)
             rows["verification_targets"][0]["event_id"] = event["id"]
             update_file(files, "library.json", rows)
-        with self.assertRaisesRegex(ValueError, "requires supporting evidence"):
+        with self.assertRaisesRegex(ValueError, "需要选择支持信息"):
             transfer.read_package(repack(data, tamper))
 
     def test_divergent_verification_does_not_replace_local_judgement(self):

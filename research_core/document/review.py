@@ -145,8 +145,8 @@ def review_target(section, block, positions, claim=None):
     return f'分区 {section + 1} 正文块 {block + 1}' + (f' 第{claim}条论断' if claim else '')
 
 
-def reader_terms(text, positions=None, *, rejected_section=False):
-    """Replace contract and reviewer terms outside quoted source text."""
+def reader_numbering(text, positions=None):
+    """A reviewer's 0-based contract sections and blocks as readers count them; wording and quotes stay."""
     pieces = QUOTED.split(text)
     positions = positions or {}
 
@@ -154,6 +154,18 @@ def reader_terms(text, positions=None, *, rejected_section=False):
         section, block = (max(0, int(index) - base) for index in match.groups()[:2])
         claim = max(0, int(match[3]) - base) + 1 if match[3] else None
         return review_target(section, block, positions, claim)
+
+    for index in range(0, len(pieces), 2):
+        pieces[index] = ZERO_BASED_SECTION.sub(lambda match: f'第{int(match[1]) + 1}节', pieces[index])
+        for pattern, base in REVIEW_TARGETS:
+            pieces[index] = pattern.sub(lambda match: target(match, base), pieces[index])
+    return ''.join(pieces)
+
+
+def reader_terms(text, positions=None, *, rejected_section=False):
+    """Replace contract and reviewer terms outside quoted source text."""
+    positions = positions or {}
+    pieces = QUOTED.split(reader_numbering(text, positions))
 
     def block_target(match):
         if match[3] is not None:
@@ -163,9 +175,6 @@ def reader_terms(text, positions=None, *, rejected_section=False):
         return f'正文块 {int(match[1]) + 1}：'
 
     for index in range(0, len(pieces), 2):
-        pieces[index] = ZERO_BASED_SECTION.sub(lambda match: f'第{int(match[1]) + 1}节', pieces[index])
-        for pattern, base in REVIEW_TARGETS:
-            pieces[index] = pattern.sub(lambda match: target(match, base), pieces[index])
         pieces[index] = DIAGNOSTIC_BLOCK.sub(block_target, pieces[index])
         pieces[index] = DIAGNOSTIC_PARAGRAPH.sub(
             lambda match: review_target(int(match[2]), int(match[3]), positions)
@@ -267,6 +276,8 @@ def limitation_groups(limitations, notices, locate, zh, positions=None):
             topic, text = OMITTED_TOPIC, text[len(OMISSION_PREFIX[zh]):]
         elif is_review:
             topic, text = REVIEW_TOPIC, text[len(REVIEW_PREFIX):]
+            if zh:
+                text = reader_numbering(text, positions)
         else:
             topic = OTHER_TOPIC
         text = located(text, locate)

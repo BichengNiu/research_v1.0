@@ -1667,10 +1667,10 @@ class Readability(unittest.TestCase):
 
 
 
-    def test_reviewer_findings_keep_original_wording(self):
-        note = s.REVIEW_PREFIX + '第0节标题重复；请核实。'
+    def test_reviewer_findings_number_sections_as_readers_do_and_keep_wording(self):
+        note = s.REVIEW_PREFIX + '（第2节第4段）：第0节标题重复“第0节”，claim 请核实。'
         [group] = s.limitation_groups([note], [], lambda eid: eid, True)
-        self.assertIn('第0节标题重复；请核实。', group['items'])
+        self.assertEqual(group['items'], ['（第2节第4段）：第1节标题重复“第0节”，claim 请核实。'])
 
 
     def test_review_positions_remain_available(self):

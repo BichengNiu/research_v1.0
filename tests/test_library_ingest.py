@@ -420,7 +420,7 @@ class SharedIntake(unittest.TestCase):
                 with storage.transaction(db):
                     db.execute("INSERT INTO projects VALUES ('concurrent','Project','Question')")
             return self.compare(prompt, payload)
-        with self.assertRaisesRegex(ValueError, "library changed"):
+        with self.assertRaisesRegex(ValueError, "资料库有变化"):
             library_ingest.publish_batch(self.root, folder, concurrent)
         with closing(storage.open_library(self.root / "research.db")) as db:
             self.assertEqual(storage.current_atoms(db), baseline)

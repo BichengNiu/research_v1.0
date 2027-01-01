@@ -949,7 +949,7 @@ def synthesis_job(folder, state, generate):
                 reused = document._reuse(folder, retrieval, row["synth_run"], task,
                                           verified=(snapshot, evidence))
                 if reused["status"] in {"passed", "provisional"}:
-                    state.update(synth_run=row["synth_run"], phase="published")
+                    state.update(synth_run=row["synth_run"], phase="published", reused_delivery=row["synth_run"])
                     return
     _, work = common.run_paths(folder, synth_run, "synthesize")
     if not work.exists():

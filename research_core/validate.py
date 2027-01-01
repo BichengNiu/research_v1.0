@@ -271,10 +271,27 @@ def numeric_spans(chunk):
     return sorted(matches)
 
 
-def sentence_bounds(text,start,end):
+PDF_LIST_ITEM = re.compile(r'\s*(?:[•●·▪‣◦*–—-]\s|[(（]?\d{1,2}[)）、]|\d{1,2}\.(?!\d)|[一二三四五六七八九十]{1,3}、)')
+
+
+def line_ends(text, kind):
+    """Newline offsets that end a line of meaning. A PDF text block also breaks lines only to fit the page."""
+    lines = text.split('\n')
+    offset = 0
+    for line, following in zip(lines, lines[1:]):
+        offset += len(line)
+        line = line.rstrip()
+        if (kind != 'text_block' or line.endswith(('.', '!', '?', ':', '：')) or PDF_LIST_ITEM.match(following)
+                or pdf_row_cells(line) or pdf_row_cells(following.rstrip('\r'))):
+            yield offset
+        offset += 1
+
+
+def sentence_bounds(text,start,end,kind=None):
     """The sentence or line containing a source span."""
-    left=max(text.rfind(mark,0,start) for mark in '。！？；\n')+1
-    right=min((position+1 for mark in '。！？；\n' if (position:=text.find(mark,end))>=0),default=len(text))
+    marks=[m.start() for m in re.finditer('[。！？；]', text)]+list(line_ends(text,kind))
+    left=max((position+1 for position in marks if position<start),default=0)
+    right=min((position+1 for position in marks if position>=end),default=len(text))
     return left,right
 
 
@@ -1026,7 +1043,7 @@ def numeric_notes(chunks,anchor_chunks,need,disposed):
             what=f"原文数字「{token}」未提取（模型判为背景：{decision['reason']}）"
         else:
             continue
-        left,right=sentence_bounds(chunk['text'],start,end)
+        left,right=sentence_bounds(chunk['text'],start,end,chunk['kind'])
         notes.append(dict(chunk_id=cid,reason=what+'；原文：'+chunk['text'][left:right].strip()))
     return notes
 

@@ -92,6 +92,13 @@ class SharedCatalogUI(LoggedInSubscriptions):
             ui.run()
             self.assertTrue(any(b.label == "停用资料" for b in ui.button))
             self.assertNotIn("已启用", [row.value for row in ui.caption])
+            next(w for w in ui.checkbox if w.label.startswith("确认改变启用状态")).check()
+            next(b for b in ui.button if b.label == "停用资料").click().run()
+            self.assertEqual([row.value for row in ui.toast], ["已保存。"])
+            ui.session_state[ui.dataframe[0].key] = {"selection": {"rows": [0]}}
+            ui.run()
+            next(w for w in ui.checkbox if w.label.startswith("确认改变启用状态")).check()
+            next(b for b in ui.button if b.label == "重新启用资料").click().run()
             ui.session_state["library-view"] = "信息检索"
             ui.run()
             next(w for w in ui.text_input if w.label == "搜索信息").set_value("经济").run()
@@ -163,6 +170,70 @@ class SharedCatalogUI(LoggedInSubscriptions):
             next(w for w in ui.text_input if w.label == "搜索信息").set_value("观测 1").run()
             self.assertEqual(ui.session_state["library-page"], 1)
             self.assertFalse(ui.exception)
+
+    def test_public_search_without_the_confirmation_says_what_is_missing(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}):
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"))
+            ui.session_state["route"] = "shared-intake"
+            ui.run()
+            next(w for w in ui.text_input if w.label.startswith("公开搜索词")).input("阿联酋经济")
+            next(b for b in ui.button if b.label == "搜索公开资料").click().run()
+            self.assertFalse(ui.exception)
+            self.assertIn("请先勾选「确认仅发送上述公开搜索词」。", [row.value for row in ui.warning])
+
+    def test_scope_with_no_match_cannot_be_submitted_and_offers_stored_values(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}):
+            with closing(storage.open_library(Path(scratch) / "unified" / "research.db")) as db, storage.transaction(db):
+                storage.add_source(db, "source", "digest", "sources/report.txt", {})
+                storage.put_atom(db, "digest", {"source_id": "source", "claim_id": "claim", "id": "E1",
+                    "source": "sources/report.txt", "summary": "石油经济增长", "quote": "石油经济增长",
+                    "information_type": "事实事件", "reference_period": "2026年", "location": "line 1", "chunk_id": "C1"})
+            ui, _ = self.shared_project(scratch)
+            select = lambda label: next(w for w in ui.selectbox if w.label == label)
+            self.assertEqual(select("限定信息分类").options, ["全部", "事实事件"])
+            self.assertEqual(select("限定数据期间").options, ["全部", "2026年"])
+            start = lambda: next(b for b in ui.button if b.label == "开始查找相关信息")
+            self.assertFalse(start().disabled)
+            next(w for w in ui.text_input if w.label == "限定关键词").set_value("旅游").run()
+            self.assertTrue(start().disabled)
+            self.assertTrue(any("没有匹配的信息" in row.value for row in ui.markdown))
+
+    def test_skipped_duplicates_stay_visible_in_the_new_batch(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}), \
+                patch.object(host, "model", return_value={"fields": {}}):
+            credentials = Path(scratch) / "unified" / ".credentials"
+            credentials.mkdir(parents=True)
+            projects_mod.save_project_key(credentials, "fixture-key", UI_SECRET)
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"))
+            ui.session_state["route"] = "shared-intake"
+            ui.session_state["new-ai-provider"] = "deepseek"
+            ui.run()
+            ui.file_uploader[0].upload("report.txt", b"same report", "text/plain")
+            ui.file_uploader[0].upload("copy.txt", b"same report", "text/plain").run()
+            next(b for b in ui.button if b.label == "开始处理").click().run()
+            self.assertFalse(ui.exception)
+            self.assertTrue(ui.session_state["route"].startswith("intake/"))
+            for _ in range(2):
+                self.assertIn("已跳过重复资料：copy.txt", [row.value for row in ui.warning])
+                ui.run()
+
+    def test_failed_initialization_stops_the_running_timer(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {
+                "RESEARCH_DATA_DIR": scratch, "RESEARCH_LOCAL_DEV": "1", "RESEARCH_LOCAL_KEY": "fixture-secret"}), \
+                patch.object(claude, "check_login", return_value=("fixture", {})), \
+                patch.object(library_ingest, "initialize_batch", side_effect=ValueError("资料无法读取")):
+            ui = AppTest.from_file(str(jobs_mod.ROOT / "streamlit_app.py"))
+            ui.session_state["route"] = "shared-intake"
+            ui.session_state["new-ai-provider"] = "claude"
+            ui.run()
+            ui.file_uploader[0].upload("report.txt", b"report", "text/plain").run()
+            next(b for b in ui.button if b.label == "开始处理").click().run()
+            self.assertFalse(ui.exception)
+            # The caption replaced the live timer element, so nothing keeps counting.
+            self.assertTrue(any(row.value.startswith("已用时 ") for row in ui.caption))
 
     def test_web_tab_prefills_url_and_ignores_the_file_upload(self):
         from research_app import library_ingest
@@ -291,6 +362,7 @@ class SharedCatalogUI(LoggedInSubscriptions):
             with patch.object(chatgpt, "check_login", return_value=("fixture", {})):
                 ui.button(key="chatgpt-check-shared-" + pid).click().run()
             self.assertFalse(ui.exception)
+            self.assertEqual([row.value for row in ui.toast], ["ChatGPT 登录已确认。"])
             self.assertFalse(any("ChatGPT 登录" in button.label for button in ui.button))
             self.assertFalse(any("订阅额度" in row.value for row in ui.info))
             # A connected project hides its connection row entirely.
@@ -687,6 +759,13 @@ class SharedCatalogUI(LoggedInSubscriptions):
                 self.assertEqual(done["retrieve_run"], state["catalog_run"])
             self.assertFalse(any(w.label == "已交付综合" for w in ui.selectbox))
             self.assertTrue(any(w.label == "查看引用" for w in ui.selectbox))
+            # Unchanged settings reuse the delivery; the page says so instead of doing nothing.
+            with patch.object(pipeline_mod, "run") as rewrite, patch.object(
+                    jobs_mod, "job_generator", return_value=model):
+                next(w for w in ui.button if w.label == "沿用设置开始综合").click().run()
+            rewrite.assert_not_called()
+            self.assertFalse(ui.exception)
+            self.assertTrue(any("已直接沿用该交付稿" in row.value for row in ui.info))
             self.assertFalse(any(w.label == "引用段落" for w in ui.selectbox))
             conclusion = next(row for row in ui.markdown if "验收结论" in row.value)
             self.assertEqual(conclusion.value, "**验收结论：暂定通过**")

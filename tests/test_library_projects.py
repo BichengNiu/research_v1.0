@@ -324,6 +324,36 @@ class SharedProjects(unittest.TestCase):
         self.assertEqual(back["phase"], "new")
         self.assertFalse(set(jobs_mod.ERROR_FIELDS) & back.keys())
 
+    def test_calls_of_a_killed_attempt_stay_counted(self):
+        run, verified = projects.select(self.root, self.project, {"query": "预计"}, "确认", self.model)
+        state = projects.read_state(self.db, self.project)
+        queued = projects.queue_job(self.root, self.project, state["revision"], "synthesis_queued",
+                                    synth_run="killed", task=dict(TASK, objective=verified[0]["objective"]),
+                                    retrieve_run=run)
+
+        def job(calls, killed):
+            def work(folder, state, generate):
+                for _ in range(calls):
+                    generate.run_progress.record("步骤", "outline")
+                if killed:
+                    raise KeyboardInterrupt  # Not an Exception: nothing after the job runs, as in a kill.
+                state["phase"] = "draft_review"
+            return work
+
+        def execute(calls, killed):
+            progress = jobs_mod.JobProgress()
+            generate = type("Generate", (), {"run_progress": progress})()
+            with patch.dict(jobs_mod.JOBS, {"synthesis_queued": job(calls, killed)}):
+                return projects.execute_job(self.root, self.project, queued["revision"],
+                                            generate=generate, progress=progress)
+
+        with self.assertRaises(KeyboardInterrupt):
+            execute(2, True)
+        done = execute(1, False)
+        self.assertEqual(done["model_calls"], 3)
+        self.assertEqual(done["calls_total"], state["calls_total"] + 3)
+        self.assertFalse((projects.folder_for(self.root, self.project) / jobs_mod.CALL_LEDGER).exists())
+
     def test_draft_and_publication_persist_only_changed_run_files(self):
         run,verified = projects.select(self.root,self.project,{"query":"预计"},"确认",self.model)
         state = projects.read_state(self.db,self.project)
@@ -466,7 +496,7 @@ class SharedProjects(unittest.TestCase):
             if "first" not in payload:
                 projects.create(self.root,"另一个项目","问题")
             return self.model(prompt,payload)
-        with self.assertRaisesRegex(ValueError,"changed"):
+        with self.assertRaisesRegex(ValueError,"资料库有变化"):
             projects.select(self.root,self.project,{},"确认全库",changed)
 
     def test_project_independent_and_tamper_detection(self):

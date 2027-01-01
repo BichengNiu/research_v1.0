@@ -177,7 +177,7 @@ def expand_atom(row, block=None, *, anchor_sources, compact, excerpts, numeric_t
         atom["relation_anchors"] = anchors
     block = source_blocks[cid]
     if number is not None and not common.nonempty(atom.get("quote")):
-        anchor_number_sentence(atom, block["text"])
+        anchor_number_sentence(atom, block["text"], block["kind"])
     if block["kind"] == "visual_transcription":
         anchor_visual_quote(atom, block["text"])
     # Optional metadata must not block a faithful source claim. Never store a date
@@ -481,10 +481,10 @@ def printed_after(block, token, unit):
     return re.match(r"[^\S\r\n]*" + re.escape(unit), block["text"][end:cell_end]) is not None
 
 
-def anchor_number_sentence(atom, text):
+def anchor_number_sentence(atom, text, kind=None):
     """Use the exact sentence containing the supplied original numeric occurrence."""
     start = atom["value_start"]
-    left, right = validate.sentence_bounds(text, start, start + len(atom["value_literal"]))
+    left, right = validate.sentence_bounds(text, start, start + len(atom["value_literal"]), kind)
     atom.update(quote=text[left:right], quote_start=left)
 
 

@@ -227,28 +227,28 @@ def _catalog(project, run):
 def _refs(atoms, ids):
     if (not isinstance(ids, list) or not all(isinstance(eid, str) for eid in ids)
             or len(set(ids)) != len(ids) or not set(ids) <= atoms.keys()):
-        raise ValueError("unknown or duplicate evidence reference")
+        raise ValueError("引用的信息不存在或重复。")
     return {eid: evidence_version(atoms[eid]) for eid in sorted(ids)}
 
 
 def verification_event(atoms, records, evidence_id, status, supporting, contradicting, reason):
     """Validate a researcher's explicit judgement independently of storage."""
     if evidence_id not in atoms or status not in STATUSES or not nonempty(reason):
-        raise ValueError("invalid verification target, status or reason")
+        raise ValueError("请选择核验结果并填写核验依据。")
     support, counter = _refs(atoms, supporting), _refs(atoms, contradicting)
     if evidence_id in support or evidence_id in counter or support.keys() & counter.keys():
-        raise ValueError("self-reference or contradictory evidence dispositions")
+        raise ValueError("信息不能佐证或反驳自身，同一条信息也不能既支持又反驳。")
     if status in {"verified", "partially_verified"} and not support:
-        raise ValueError("verification requires supporting evidence")
+        raise ValueError("已核实或部分核实需要选择支持信息。")
     if status == "contradicted" and not counter:
-        raise ValueError("contradiction requires counterevidence")
+        raise ValueError("判定为存在反证时需要选择反驳信息。")
     if status == "unverified" and (support or counter):
-        raise ValueError("unverified status cannot certify evidence")
+        raise ValueError("「未核验」不能附带支持或反驳信息。")
     atom = atoms[evidence_id]
     version = evidence_version(atom)
     origins = _context(records, atoms).get("origins", {})
     if not qualifying_reference(atoms, evidence_id, status, support, counter, origins):
-        raise ValueError("verification requires another source not documented as the same origin")
+        raise ValueError("核验需要来自另一来源、且未记录为同源的信息。")
     previous = next((row["id"] for row in reversed(records)
                      if row["kind"] == "verification" and row["evidence_id"] == evidence_id
                      and row["evidence_hash"] == version), None)
@@ -269,15 +269,15 @@ def origin_event(atoms, records, evidence_ids, origin_reference, reason):
     """Group explicitly documented same-origin claims; no inferred independence."""
     refs = _refs(atoms, evidence_ids)
     if not nonempty(reason):
-        raise ValueError("origin judgement requires a reason")
+        raise ValueError("请填写同源判断依据。")
     if origin_reference is None:
         existing = _context(records, atoms).get("origins", {})
         if not refs or not refs.keys() <= existing.keys():
-            raise ValueError("only documented origin assignments may be withdrawn")
+            raise ValueError("只能撤回已记录的同源关联。")
         reference, origin = None, None
     else:
         if len({atoms[eid]["source"] for eid in refs}) < 2 or not nonempty(origin_reference):
-            raise ValueError("same-origin grouping requires distinct sources and original reference")
+            raise ValueError("同源记录需要至少两份不同资料的信息，并填写明确原始出处。")
         reference = origin_reference.strip()
         origin = "O" + key(["origin-1", reference])[:24]
     return dict(kind="origin", evidence=refs, origin_id=origin, origin_reference=reference, reason=reason.strip())

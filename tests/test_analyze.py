@@ -310,6 +310,17 @@ class AnalyzeContracts(unittest.TestCase):
         self.assertTrue(book['preview_truncated'])
         self.assertTrue(all(len(b['text'])<=analysis_mod.WEB_PREVIEW_CHARS for b in book['preview']))
 
+    def test_web_page_with_pictures_imports_its_text_and_counts_the_skipped_ones(self):
+        para = '<p>' + 'public statistical methodology and annual estimates. ' * 4 + '</p>'
+        book = self._web_preview_state(para + '<img src="/a.png" alt="chart"><figure><svg><text>42</text></svg></figure>')
+        self.assertEqual(book['skipped_images'], 2)
+        self.assertNotIn('42', ' '.join(block['text'] for block in book['preview']))
+
+    def test_web_page_with_embedded_media_is_still_rejected(self):
+        para = '<p>' + 'public statistical methodology and annual estimates. ' * 4 + '</p>'
+        with self.assertRaisesRegex(ValueError, '图片或多媒体'):
+            self._web_preview_state(para + '<iframe src="https://example.com/embed"></iframe>')
+
     def test_incomplete_web_preflight_does_not_change_corpus(self):
         from unittest.mock import patch
 

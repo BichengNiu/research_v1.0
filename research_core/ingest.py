@@ -352,6 +352,8 @@ def fetch(url):
 
 def clean_text(s): return re.sub(r'\s+',' ',s).strip()
 
+IMAGE_ASSETS=('img','svg','canvas')
+
 def parse_html(raw,url):
     from bs4 import BeautifulSoup
     soup=BeautifulSoup(raw,'html.parser')
@@ -387,7 +389,12 @@ def parse_html(raw,url):
             tag.decompose()
         for a in root.select('img,svg,canvas,video,iframe,object,embed'):
             assets.append({'kind':a.name,'url':urllib.parse.urljoin(url,a.get('src','')) if a.get('src') else None,'alt':a.get('alt')})
-        if assets: issues.append('embedded visual/media requires inspection')
+            # Pictures are not read; the text still imports and the host reports how many were skipped.
+            if a.name in IMAGE_ASSETS:
+                assets[-1]['status']='image_not_read'
+        if any(a.get('status')!='image_not_read' for a in assets): issues.append('embedded visual/media requires inspection')
+        for tag in root.select(','.join(IMAGE_ASSETS)):
+            tag.extract()
         tags=root.select('h1,h2,h3,h4,h5,h6,p,li,blockquote,pre,table,figcaption,dt,dd,time')
         containers={id(t) for t in tags if t.name!='table' and t.find('table') is not None}
         if containers:
@@ -453,6 +460,8 @@ def snapshot_units(d):
             if not isinstance(asset,dict) or not nonempty(asset.get('kind')):
                 raise ValueError('invalid web asset')
             status=asset.get('status')
+            if status=='image_not_read' and asset['kind'] in IMAGE_ASSETS:
+                continue
             if status=='no_research_text' and nonempty(asset.get('review_note')):
                 continue
             index=asset.get('unit_index')
