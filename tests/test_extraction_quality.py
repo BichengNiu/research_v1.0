@@ -409,9 +409,6 @@ class ExtractionQuality(unittest.TestCase):
             ('table_row', ('word/document.xml/body/1/row 2', 'word/document.xml/body/1/row 3'), ' | '),
         ):
             with self.subTest(kind=kind):
-                preamble = ([dict(chunk_id='top', kind='table_row', location='word/document.xml/body/1/row 1',
-                                  text='Region | ')] if kind == 'table_row' else [])
-                head = dict(chunk_id='h', kind=kind, location=locations[0], text='Item' + separator + 'Dubai')
                 data = dict(chunk_id='d', kind=kind, location=locations[1], text='Oil' + separator + '130')
                 seed = dict(chunk_id='s', kind='paragraph', location='line 9', text='Dubai is a place.')
                 atoms = [dict(id='seed', chunk_id='s', quote=seed['text'], quote_start=0,
@@ -594,7 +591,6 @@ class ExtractionQuality(unittest.TestCase):
 
     def test_valueless_copy_of_numeric_claim_is_replaced_with_traceable_review(self):
         chunk = dict(chunk_id="CHa", kind="paragraph", text="迪拜酒店入住率达到180%。", location="word/document.xml/body/3")
-        document = dict(chunks=[chunk])
         base = dict(chunk_id="CHa", quote=chunk["text"], quote_start=0, relation_anchors=[], original_institution=None,
                     geography="迪拜", summary="迪拜酒店入住率达到180%")
         evidence = [dict(base, id="E1", value=None),
