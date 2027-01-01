@@ -139,8 +139,9 @@ def compact_extraction_schema(target_keys, number_keys, *, excerpts, review_keys
 
 def source_excerpts(text, kind):
     """Return verbatim sentences or table rows with their original offsets."""
-    separators = r"\n+" if kind in ("table_row", "visual_text", "visual_transcription", "csv_row", "tsv_row") else r"[。！？；\n]+"
-    boundaries = [0, *(match.end() for match in re.finditer(separators, text)), len(text)]
+    marks = [] if kind in ("table_row", "visual_text", "visual_transcription", "csv_row", "tsv_row") \
+        else [match.start() for match in re.finditer("[。！？；]", text)]
+    boundaries = [0, *sorted(position + 1 for position in [*marks, *validate.line_ends(text, kind)]), len(text)]
     for start, end in zip(boundaries, boundaries[1:]):
         raw = text[start:end]
         if raw.strip():

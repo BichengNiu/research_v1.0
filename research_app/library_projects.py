@@ -38,7 +38,7 @@ def project(db, project_id):
         raise ValueError("invalid project ID")
     row = db.execute("SELECT name,objective FROM projects WHERE id=?", (project_id,)).fetchone()
     if row is None:
-        raise ValueError("project does not exist")
+        raise ValueError("研究项目不存在，请返回项目列表。")
     return dict(id=project_id,name=row[0],objective=row[1])
 
 
@@ -55,7 +55,7 @@ def _check_scope(scope, confirmation):
     if (not isinstance(scope,dict) or not common.nonempty(confirmation)
             or not set(scope) <= {"query","source","category","period","subject","subtype",
                                   "event_time","published","institution","tag"}):
-        raise ValueError("explicit research scope confirmation required")
+        raise ValueError("请确认研究范围后再提交。")
 
 
 def select(root, project_id, scope, confirmation, generate):
@@ -91,7 +91,7 @@ def _select(db, root, folder, project_id, scope, confirmation, generate, run_hea
         candidates = [(version, json.loads(payload)) for version, payload in rows]
     db.commit()
     if not candidates:
-        raise ValueError("no accepted evidence in the confirmed scope")
+        raise ValueError("确认的范围内没有已入库信息，请调整限定范围。")
     atoms = {atom["id"]:atom for _,atom in candidates}
     versions = {atom["id"]:version for version,atom in candidates}
     if len(atoms) != len(candidates):
@@ -114,14 +114,14 @@ def _select(db, root, folder, project_id, scope, confirmation, generate, run_hea
         decisions, receipts = selection_mod.review_selection(folder,request,generate,atoms,policy)
     chosen = selection.selected_atoms(atoms,decisions)
     if not chosen:
-        raise ValueError("no evidence matched the research question")
+        raise ValueError("没有找到与研究问题相关的信息，请调整研究问题或限定范围。")
     run = request["run"]
     final,_ = common.run_paths(folder,run,"retrieve")
     published = False
     try:
         with library_artifacts.transaction(db, root) as touched:
             if library_changes.head(db) != head:
-                raise ValueError("library changed during selection; retry with current data")
+                raise ValueError("查找期间资料库有变化，请重新查找。")
             inventory, profiles, books, jobs, captures = [], [], {}, [], []
             for atom in chosen.values():
                 source = atom["source"]
@@ -266,14 +266,14 @@ def queue_job(root,project_id,revision,phase,**updates):
     with projects_mod.project_lock(folder,timeout=5), closing(storage.open_library(Path(root)/"research.db")) as db:
         state = read_state(db,project_id)
         if state["revision"] != revision:
-            raise ValueError("project has changed; refresh first")
+            raise ValueError("项目已更新，请刷新后重试。")
         allowed = BACKGROUND_JOBS | {"evidence_review"}
         if state["phase"] == "blocked" and state.get("retry") == SELECTION_JOB:
             allowed |= {state["selection_request"]["return_phase"]}
         if phase not in allowed:
             raise ValueError("unsupported shared research phase")
         if phase in RESEARCH_JOBS and not state.get("catalog_run"):
-            raise ValueError("select evidence before starting research")
+            raise ValueError("请先查找并确认相关信息。")
         if phase == "synthesis_queued" and (feedback := updates.get("feedback", state.get("feedback"))):
             if not (folder / "output").is_dir():
                 library_artifacts.materialize(db, root, project_id, folder)
@@ -295,7 +295,7 @@ def set_ai_service(root,project_id,revision,provider,ai_settings):
     with projects_mod.project_lock(folder,timeout=5), closing(storage.open_library(Path(root)/"research.db")) as db:
         state = read_state(db,project_id)
         if state["revision"] != revision:
-            raise ValueError("project has changed; refresh first")
+            raise ValueError("项目已更新，请刷新后重试。")
         state.update(provider=provider,ai_settings=projects_mod.resolve_ai_settings(provider,ai_settings),
                      revision=revision+1)
         with storage.transaction(db):
@@ -323,6 +323,8 @@ def execute_job(root,project_id,revision,*,api_key=None,generate=None,progress=N
         if state["revision"] != revision or phase not in BACKGROUND_JOBS:
             return state
         run = None
+        if progress:
+            progress.open_ledger(folder, revision)
         try:
             if generate is None and phase in AI_JOBS:
                 generate = jobs_mod.job_generator(state,api_key,compact=phase != SELECTION_JOB,progress=progress)
@@ -350,10 +352,11 @@ def execute_job(root,project_id,revision,*,api_key=None,generate=None,progress=N
         state["revision"] = revision+1
         with library_artifacts.transaction(db, root) as touched:
             if read_state(db,project_id)["revision"] != revision:
-                raise ValueError("project changed during research")
+                raise ValueError("运行期间项目已更新，请刷新后重试。")
             if run:
                 library_artifacts.capture_run(db,root,project_id,folder,run,touched)
             save_state(db,project_id,state)
+        (folder/jobs_mod.CALL_LEDGER).unlink(missing_ok=True)
         return state
 
 
@@ -379,7 +382,7 @@ def delete(root, project_id, revision):
     with projects_mod.project_lock(folder, timeout=5), projects_mod.project_lock(folder, "credential", timeout=5):
         with closing(storage.open_library(Path(root) / "research.db")) as db, library_artifacts.transaction(db, root) as touched:
             if read_state(db, project_id)["revision"] != revision:
-                raise ValueError("project changed; refresh before deleting")
+                raise ValueError("项目已更新，请刷新后再删除。")
             touched.update(row[0] for row in db.execute("SELECT hash FROM project_files WHERE project_id=?", (project_id,)))
             db.execute("DELETE FROM projects WHERE id=?", (project_id,))
         if folder.exists():

@@ -133,7 +133,7 @@ def publish_batch(root, folder, generate, *, sources=None, progress=None):
             run = state["catalog_run"]
             plan, audit, atoms, audit_hash = retrieve.read_publication(folder, run, allow_selection=False)
             if audit["status"] not in {"passed", "provisional"}:
-                raise ValueError("intake extraction was blocked")
+                raise ValueError("本批提取尚未通过，不能入库。")
             profiles = {row["source"]: row for row in audit["profiles"]}
             registry = common.load_record(lib / "sources.json")["sources"]
         else:
@@ -166,13 +166,13 @@ def publish_batch(root, folder, generate, *, sources=None, progress=None):
                 existing = db.execute("SELECT source_id,path FROM source_versions WHERE hash=?", (digest,)).fetchone()
                 if existing:
                     if existing != (sid, source):
-                        raise ValueError("source was accepted by another batch; refresh intake")
+                        raise ValueError("该资料已由另一批次入库，请刷新后重试。")
                     continue
                 document = retrieve.read_parse(lib, job)
                 version = registry[sid]["versions"][digest]
                 raw = common.read_bytes(common.source_path(folder / "sources", source))
                 if common.digest(raw) != digest:
-                    raise ValueError("accepted source file changed")
+                    raise ValueError("已验收的原件发生变化，请放弃本批后重新添加。")
                 metadata = dict(version, label=next(row["label"] for row in state["sources"] if row["source"] == source),
                                 acceptance={"run": run, "audit_hash": audit_hash, "profile": profiles[source],
                                             "parse_checksum": job["parse_checksum"], "capture": captures.get(source)})
@@ -197,7 +197,7 @@ def publish_batch(root, folder, generate, *, sources=None, progress=None):
                 note("commit", total, total, metrics["model_calls"])
                 with storage.transaction(db):
                     if library_changes.head(db) != head:
-                        raise ValueError("library changed during assessment; retry intake")
+                        raise ValueError("评估期间资料库有变化，请重新确认入库。")
                     for sid, digest, source, metadata in prepared:
                         storage.add_source(db, sid, digest, source, metadata)
                         for atom in by_source[source]:

@@ -37,6 +37,10 @@ JOBS = {"bibliography_queued": intake.bibliography,
 AI_JOBS = JOBS.keys() - {"publish_queued","analysis_search_queued","analysis_web_queued"}
 
 
+# Calls of the running job that its saved state does not include yet.
+CALL_LEDGER = "calls.log"
+
+
 class JobProgress(calls.RunProgress):
     """In-memory activity of one running background job, shown by the status panel."""
 
@@ -51,7 +55,19 @@ class JobProgress(calls.RunProgress):
         self.response_dir = None
         self.response_namespace = None
         self.resource_error = None
+        self.ledger = None
         self._lock = Lock()
+
+    def open_ledger(self, folder, revision):
+        """Count the calls of an attempt killed before it saved this revision, and log the coming ones."""
+        path = folder / CALL_LEDGER
+        lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+        lost = [category for saved, _, category in (line.partition(" ") for line in lines) if saved == str(revision)]
+        if not lost:
+            path.unlink(missing_ok=True)
+        self.calls += len(lost)
+        self.counts.update(lost)
+        self.ledger = path, revision
 
     def record(self, step="", category="other"):
         with self._lock:
@@ -59,6 +75,11 @@ class JobProgress(calls.RunProgress):
             self.calls += 1
             self.step = step
             self.counts[category] += 1
+            if self.ledger:
+                # Written before the request goes out, so a process killed during it still counts it.
+                path, revision = self.ledger
+                with path.open("a", encoding="utf-8") as stream:
+                    stream.write(f"{revision} {category}\n")
 
     def check_resources(self):
         error = self.resource_error
@@ -335,7 +356,7 @@ def reset_execution(state, phase, updates):
     ):
         return
     for field in ("checkpoint_service", "service_changes", "model_calls", "model_call_counts", "empty_repair_responses",
-                  "skipped_repairs", "reused_steps"):
+                  "skipped_repairs", "reused_steps", "reused_delivery"):
         state.pop(field, None)
 
 
@@ -366,6 +387,8 @@ def work_once(folder, api_key, expected_revision=None, progress=None):
                 return
             for field in ERROR_FIELDS:
                 state.pop(field, None)
+            if progress:
+                progress.open_ledger(folder, state["revision"])
             try:
                 if progress and phase == "synthesis_queued" and state.get("synth_run"):
                     progress.response_dir = folder / "checkpoints" / state["synth_run"] / "responses"
@@ -383,6 +406,7 @@ def work_once(folder, api_key, expected_revision=None, progress=None):
                 state["reused_steps"] = state.get("reused_steps", 0) + progress.reused
             state["revision"] += 1
             projects.save(path, state)
+            (folder / CALL_LEDGER).unlink(missing_ok=True)
     except Timeout:
         return
 

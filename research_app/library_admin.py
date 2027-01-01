@@ -15,25 +15,25 @@ from research_core import validate
 def source_version(db, digest):
     row = db.execute("SELECT source_id,path,metadata FROM source_versions WHERE hash=?", (digest,)).fetchone()
     if not row:
-        raise ValueError("unknown source version")
+        raise ValueError("找不到该资料版本，请刷新后重试。")
     return row[0], row[1], json.loads(row[2])
 
 
 def require_reason(reason):
     if not common.nonempty(reason):
-        raise ValueError("a researcher reason is required")
+        raise ValueError("请填写依据。")
 
 
 def update_book(db, digest, values, source_type, reason):
     require_reason(reason)
     if source_type not in intake_mod.SOURCE_TYPES or not isinstance(values, dict) or not set(values) <= set(host.FIELDS):
-        raise ValueError("invalid bibliography fields")
+        raise ValueError("资料信息字段无效。")
     with storage.transaction(db):
         _, _, metadata = source_version(db, digest)
         fields = dict(metadata.get("bibliography", {}))
         for key, value in values.items():
             if not isinstance(value, str):
-                raise ValueError("bibliography values must be text")
+                raise ValueError("资料信息必须是文字。")
             value = value.strip()
             if not value:
                 fields.pop(key, None)
@@ -51,23 +51,23 @@ def set_source_active(db, source_id, digest):
     """Deactivate by setting NULL; restore by choosing a retained version."""
     with storage.transaction(db):
         if not db.execute("SELECT 1 FROM sources WHERE id=?", (source_id,)).fetchone():
-            raise ValueError("unknown source")
+            raise ValueError("找不到该资料，请刷新后重试。")
         if digest is not None and source_version(db, digest)[0] != source_id:
-            raise ValueError("version belongs to another source")
+            raise ValueError("该版本不属于这份资料。")
         db.execute("UPDATE sources SET current_hash=? WHERE id=?", (digest, source_id))
 
 
 def read_atom(db, version):
     row = db.execute("SELECT payload FROM atom_versions WHERE hash=?", (version,)).fetchone()
     if row is None:
-        raise ValueError("unknown evidence version")
+        raise ValueError("找不到该信息版本，请刷新后重试。")
     return json.loads(row[0])
 
 
 def active_atom(db, version):
     atom = read_atom(db, version)
     if db.execute("SELECT version_hash FROM atoms WHERE claim_id=?", (atom["claim_id"],)).fetchone() != (version,):
-        raise ValueError("evidence has already been changed or withdrawn")
+        raise ValueError("该信息已被修订或撤回，请刷新后重试。")
     return atom
 
 
@@ -113,16 +113,16 @@ def withdraw_atom(db, version, reason):
 
 def evidence_map(db, versions):
     if not isinstance(versions, (list, tuple)) or len(set(versions)) != len(versions):
-        raise ValueError("duplicate evidence versions")
+        raise ValueError("同一条信息不能重复选择。")
     payloads = dict(db.execute(
         "SELECT hash,payload FROM atom_versions WHERE hash IN (SELECT value FROM json_each(?))",
         (storage.encode(list(versions)),)))
     if any(version not in payloads for version in versions):
-        raise ValueError("unknown evidence version")
+        raise ValueError("找不到该信息版本，请刷新后重试。")
     atoms = {version: json.loads(payloads[version]) for version in versions}
     by_id = {atom["id"]: atom for atom in atoms.values()}
     if len(by_id) != len(atoms):
-        raise ValueError("multiple versions of one evidence identity")
+        raise ValueError("同一条信息的多个版本不能同时选择。")
     return atoms, by_id
 
 
@@ -170,5 +170,5 @@ def record_verification(db, version, status, supporting, contradicting, reason):
                 other = refs[key]
                 other_body = source_version(db, other["source_hash"])[2].get("body_hash")
                 if body and body == other_body:
-                    raise ValueError("verification cannot use copied source text")
+                    raise ValueError("正文相同的复制资料不能相互佐证。")
         return append_verification(db, event, [version])

@@ -79,7 +79,7 @@ class SharedAdministration(unittest.TestCase):
         with storage.transaction(self.db):
             self.db.execute("UPDATE source_versions SET metadata=? WHERE hash=?",
                             (storage.encode(metadata), b["source_hash"]))
-        with self.assertRaisesRegex(ValueError, "copied"):
+        with self.assertRaisesRegex(ValueError, "复制资料"):
             admin.record_verification(self.db, first, "verified", [second], [], "副本不是独立证据")
 
     def test_verification_context_batches_reads_and_deduplicates_events(self):
@@ -99,9 +99,9 @@ class SharedAdministration(unittest.TestCase):
         self.assertEqual(sum(sql.startswith("SELECT") for sql in statements), 2)
         self.assertEqual(admin.evidence_map(self.db, []), ({}, {}))
         self.assertEqual(admin.records_for(self.db, []), [])
-        with self.assertRaisesRegex(ValueError, "unknown evidence version"):
+        with self.assertRaisesRegex(ValueError, "找不到该信息版本"):
             admin.evidence_map(self.db, [first, "missing"])
-        with self.assertRaisesRegex(ValueError, "duplicate evidence versions"):
+        with self.assertRaisesRegex(ValueError, "不能重复选择"):
             admin.evidence_map(self.db, [first, first])
 
     def test_origin_invalidates_verification_and_survives_snapshot(self):

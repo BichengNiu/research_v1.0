@@ -737,6 +737,24 @@ class ExtractionQuality(unittest.TestCase):
         sentence = dict(atom, quote=prose, value="3.5", value_literal="3.5", value_start=prose.index("3.5"))
         self.assertEqual(validate.host_context(sentence, text, [text])["indicator"], "unknown")
 
+    def test_pdf_layout_wrap_does_not_cut_a_sentence_but_rows_and_items_stay_separate(self):
+        def sentence(text, needle, kind="text_block"):
+            left, right = validate.sentence_bounds(text, text.index(needle), text.index(needle) + len(needle), kind)
+            return text[left:right].strip()
+
+        wrapped = "迪拜实际GDP约为4730亿迪拉姆，较2025年同期的4840亿迪拉姆小\n幅下降2.3%。名义GDP同比增长0.2%。"
+        self.assertEqual(sentence(wrapped, "4730"), wrapped.split("名义")[0])
+        # The excerpts the model quotes from follow the same rule.
+        self.assertEqual([quote for _, quote in contracts.source_excerpts(wrapped, "text_block")],
+                         [wrapped.split("名义")[0], "名义GDP同比增长0.2%。"])
+        self.assertEqual([quote for _, quote in contracts.source_excerpts("非石油增长5%。\n\n通胀2%", "line")],
+                         ["非石油增长5%。", "通胀2%"])
+        rows = "Non-oil exports growth 3.5 4.1 5.2\nOil exports growth 1.5 2.1 3.2"
+        self.assertEqual(sentence(rows, "4.1"), "Non-oil exports growth 3.5 4.1 5.2")
+        for items in ("• 非石油增长5%\n• 通胀2%", "1. 非石油增长5%\n2. 通胀2%", "非石油增长5%.\n通胀2%"):
+            self.assertNotIn("通胀", sentence(items, "5%"), items)
+        self.assertEqual(sentence("非石油增长5%\n通胀2%", "5%", "line"), "非石油增长5%")
+
     def test_latin_indicator_and_layout_labels_are_not_issuers(self):
         heading = dict(chunk_id="CHh", kind="heading", text="ICAEW：出口恢复将支撑2027年中东经济强劲增长")
         text = "PMI：8月非石油PMI为55.2"

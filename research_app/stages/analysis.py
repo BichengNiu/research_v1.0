@@ -258,6 +258,9 @@ def analysis_web_job(folder, state, _generate, *, path_prefix='web'):
     truncated=len(chunks)>WEB_PREVIEW_BLOCKS or any(len(c["text"])>WEB_PREVIEW_CHARS for c in chunks[:WEB_PREVIEW_BLOCKS])
     state["books"][source]=dict(fields=fields,candidates=[],note="",preview=preview,preview_truncated=truncated,images=[],
                                  confirmed=False,auto_confirmed=False,source_type="webpage")
+    assets=common.read_json(folder/source)["assets"]
+    if skipped:=sum(asset.get("status")=="image_not_read" for asset in assets):
+        state["books"][source]["skipped_images"]=skipped
     for key in ("task","frozen_books","retrieve_run","synth_run","correct","progress","parse_issues",
                 "catalog_run",
                 "analysis_run","analysis_request","analysis_revision","analysis_reply","analysis_web_query",

@@ -194,6 +194,14 @@ def _library_filter(*, query="", source=None, category="全部", period=None,
     return sql, args
 
 
+def current_values(db, field):
+    """Stored values of one atom field a researcher can filter on; a missing period filters as unknown."""
+    missing = "'unknown'" if field == "reference_period" else "NULL"
+    return [value for value, in db.execute(
+        f"SELECT DISTINCT coalesce(nullif(json_extract(v.payload,'$.{field}'),''),{missing}) " + CURRENT +
+        " ORDER BY 1") if value]
+
+
 def count_library(db, **filters):
     sql, args = _library_filter(**filters)
     return db.execute("SELECT count(*) " + sql, args).fetchone()[0]

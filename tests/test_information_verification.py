@@ -73,7 +73,7 @@ class VerificationRecords(unittest.TestCase):
                                   "Explicit common report", "Both reproduce the same original.")
         self.assertNotIn(self.target, information.verification_context(self.root, self.atoms)["judgments"])
         self.assertEqual(information.verification_records(self.root)[0]["id"], first["id"])
-        with self.assertRaisesRegex(ValueError, "same origin"):
+        with self.assertRaisesRegex(ValueError, "未记录为同源"):
             self.record("verified")
 
     def test_withdraw_origin_does_not_restore_invalidated_judgement(self):

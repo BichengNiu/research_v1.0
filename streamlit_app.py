@@ -362,6 +362,7 @@ def subscription_login_actions(provider, location):
             st.warning(str(exc))
         else:
             subscription_login_error.clear()
+            st.session_state["notice"] = f"{name} 登录已确认。"
             st.rerun()
 
 
@@ -718,7 +719,9 @@ def intake_web_url():
                 query = st.text_input("公开搜索词（不得包含私有资料）")
                 approved = st.checkbox("确认仅发送上述公开搜索词")
                 search_public = st.form_submit_button("搜索公开资料")
-            if search_public and approved:
+            if search_public and not approved:
+                st.warning("请先勾选「确认仅发送上述公开搜索词」。")
+            elif search_public:
                 state = dict(online=True, provider="chatgpt", analysis_web_query=query,
                              ai_settings=projects_mod.resolve_ai_settings("chatgpt"), analysis_return_phase="intake")
                 try:
@@ -854,6 +857,7 @@ def new_intake():
                     problems.error(error)
                 return
             key = project_key or None
+            elapsed = None
             try:
                 secret = credential_secret() if key else None
                 started = int(time() * 1000)
@@ -889,11 +893,16 @@ def new_intake():
                         progress=show_progress)
                     if duplicates:
                         problems.warning("已跳过重复资料：" + "、".join(duplicates))
+                        if folder is not None:
+                            st.session_state["intake-duplicates"] = (folder.name, duplicates)
                     elapsed.caption(f"已用时 {max(0, int(time() - started / 1000))} 秒")
                     status.update(label="书目和图表识别完成", state="complete")
                     if folder is None:
                         return
             except Exception as exc:
+                if elapsed is not None:
+                    # Replacing the live timer is what stops it.
+                    elapsed.caption(f"已用时 {max(0, int(time() - started / 1000))} 秒")
                 if isinstance(exc, (host.ModelBalanceError, host.ModelQuotaError)):
                     for marker in (INTAKE_RECHECK + "-balance", INTAKE_RECHECK + "-quota"):
                         st.session_state.pop(marker, None)
@@ -2271,6 +2280,7 @@ def library_change(action, *args):
     except (ValueError, OSError, Timeout) as exc:
         st.error(str(exc))
     else:
+        st.session_state["notice"] = "已保存。"
         save_and_rerun()
 
 
@@ -2585,6 +2595,12 @@ def intake_batch_page(folder):
                   partial=bool(committed))
     if running:
         st.caption(f"返回{library_label()}后，已经启动的处理会继续在后台运行。")
+    duplicates = st.session_state.get("intake-duplicates")
+    if duplicates and duplicates[0] == folder.name:
+        st.warning("已跳过重复资料：" + "、".join(duplicates[1]))
+    for source in state["sources"]:
+        if skipped := state["books"].get(source["source"], {}).get("skipped_images"):
+            st.info(f"「{source['label']}」已导入网页文字；跳过了 {skipped} 张图片，图片内容不读取。")
     if phase == "library_committed":
         if finish_local_save():
             st.session_state["route"] = "shared-library"
@@ -2772,6 +2788,11 @@ def shared_project_page(pid):
         history = state["history"]
         if history and phase != "draft_review":
             index = len(history) - 1
+            reused = next((i for i, row in enumerate(history) if row["synth_run"] == state.get("reused_delivery")), None)
+            if reused is not None and phase == "published":
+                index = reused
+                st.info(f"综合设置、已选信息和书目与第 {reused + 1} 次交付完全相同，已直接沿用该交付稿："
+                        "没有重新生成，也没有调用 AI。如需生成新稿，请修改综合目标或其他综合设置后再发起。")
             if len(history) > 1:
                 index = st.selectbox("已交付综合", range(len(history)), index=index,
                                      format_func=partial(run_label, history))
@@ -2842,13 +2863,17 @@ def confirm_project_scope(folder, state, scope, names, count, calls):
     st.caption(f"本次范围含 {count} 条有效信息，预计调用 AI {calls} 次。")
     for key, label in (("query", "关键词"), ("source", "资料来源"), ("category", "信息分类"), ("period", "数据期间")):
         if key in scope:
-            labeled_text(label, names[scope[key]] if key == "source" else scope[key])
+            labeled_text(label, names[scope[key]] if key == "source" else scope_label(scope[key]))
     with st.container(horizontal=True, horizontal_alignment="right", gap="small"):
         if st.button("取消", key="project-scope-cancel"):
             st.rerun()
         if st.button("确认并提交", key="project-scope-confirm", type="primary"):
             st.session_state["confirmed-project-scope"] = (folder.name, state["revision"], scope)
             st.rerun()
+
+
+def scope_label(value):
+    return "全部" if value is None else "未标明" if value == "unknown" else value
 
 
 def submit_selection(folder, state, scope):
@@ -2905,16 +2930,21 @@ def project_selection(root, folder, state, step_key):
         with controls.popover("限定范围"):
             query = st.text_input("限定关键词", help="留空不做关键词预筛选。")
             source = st.selectbox("限定资料来源", [None, *names], format_func=lambda p: names.get(p, "全部"))
-            category = st.text_input("限定信息分类")
-            period = st.text_input("限定数据期间")
+            with closing(storage.open_library(root / "research.db")) as db:
+                categories = search.current_values(db, "information_type")
+                periods = search.current_values(db, "reference_period")
+            category = st.selectbox("限定信息分类", [None, *categories], format_func=scope_label)
+            period = st.selectbox("限定数据期间", [None, *periods], format_func=scope_label)
         scope = {k: v for k, v in dict(query=query, source=source, category=category, period=period).items() if v}
         with closing(storage.open_library(root / "research.db")) as db:
             matching = search.query_library(db, **scope)
         calls = selection_mod.estimated_calls({atom["id"]: atom for _, atom in matching})
         label = "限定范围" if scope else "全部有效信息"
-        summary.markdown(f"{label} · {len(matching)} 条 · 预计调用 AI {calls} 次",
+        summary.markdown(f"{label} · {len(matching)} 条 · 预计调用 AI {calls} 次" if matching else
+                         f"{label} · 0 条 · 没有匹配的信息，请调整限定范围",
                          help="复用、漏项补查和重试会影响实际调用次数。")
-        if controls.button("更新相关信息" if run else "开始查找相关信息", type="secondary" if run else "primary"):
+        if controls.button("更新相关信息" if run else "开始查找相关信息", type="secondary" if run else "primary",
+                           disabled=not matching):
             if scope:
                 confirm_project_scope(folder, state, scope, names, len(matching), calls)
             else:
@@ -3053,8 +3083,7 @@ def library_search_page(db, sources, atom_count, intake_label):
     query = st.text_input("搜索信息", placeholder="输入关键词，查找已入库信息",
                           label_visibility="collapsed", **reset_page)
     names = {path: title for _, path, title, _ in sources}
-    categories = [label for label, in db.execute(
-        "SELECT DISTINCT json_extract(v.payload,'$.information_type') " + search.CURRENT + " ORDER BY 1") if label]
+    categories = search.current_values(db, "information_type")
     source_col, category_col, relation_col = st.columns(3)
     optional_filter = dict(index=None, label_visibility="collapsed", **reset_page)
     source = source_col.selectbox("资料来源", list(names), format_func=names.get,
@@ -3219,6 +3248,9 @@ if in_project and st.session_state.get("last_route") != route:
     </script>
     """, unsafe_allow_javascript=True)
 st.session_state["last_route"] = route
+# Confirmations set just before a rerun, which would otherwise discard them.
+if notice := st.session_state.pop("notice", None):
+    st.toast(notice, icon=":material/check_circle:")
 
 if route == "shared-intake":
     shared_intake_page()
