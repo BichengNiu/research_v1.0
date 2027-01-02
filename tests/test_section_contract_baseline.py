@@ -21,6 +21,12 @@ CASES = (
 )
 GOLDEN = Path(__file__).parent / 'fixtures/section_contract_baseline.json'
 COMPACT = wire.compact_synthesis_call
+WRITE_TEXT = Path.write_text
+
+
+def write_lf(path, data, encoding=None, errors=None, newline=None):
+    # Fixture sources are hashed into requests, so their line endings must not follow the platform.
+    return WRITE_TEXT(path, data, encoding, errors, '\n')
 
 
 def capture(case, name):
@@ -41,7 +47,7 @@ def capture(case, name):
         return save(path, payload, **kwargs)
 
     result = unittest.TestResult()
-    with patch.object(calls, 'judged_call', request), patch.object(collaboration, 'judged_call', request), \
+    with patch.object(Path, 'write_text', write_lf), patch.object(calls, 'judged_call', request), patch.object(collaboration, 'judged_call', request), \
             patch.object(common, 'save_record', record), patch.object(collaboration, 'save_record', record):
         case(name).run(result)
     if not result.wasSuccessful():
