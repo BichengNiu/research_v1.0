@@ -23,6 +23,7 @@ from research_app.stages.synthesis import context as context_mod
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod
 from research_app.stages.synthesis import draft as draft_mod
 from research_app.stages.synthesis import pipeline as pipeline_mod
+from research_app.stages.synthesis import patch as patch_mod
 from research_app.stages.synthesis import plan as plan_mod
 from research_app.stages.synthesis import repair as repair_mod
 from research_app.stages.synthesis import review as review_mod
@@ -594,6 +595,35 @@ class CollaborationWorkflow(unittest.TestCase):
         self.assertEqual(result["quote"], quote)
         self.assertEqual(result["location"], "sheet:3")
         self.assertEqual(result["geography"], "unknown")
+
+    def test_global_block_location_and_saved_repair_focus_remain_compatible(self):
+        draft = {"title": "title", "blocks": [{"kind": "paragraph", "claims": [
+            {"text": "original sentence", "evidence_ids": []}]}]}
+        sections = [{"draft": draft}]
+        issue = {"sections": [0], "block": 0, "type": "other", "problem": "check this block"}
+        reviewer = patch_mod.ReviewPatch({}, {}, True)
+        recorded_issue = dict(issue, section=None)
+        issues = {"A1": recorded_issue}
+        # Capture the pre-change contract for the exact same saved review finding.
+        def previous_locatable(instance, candidate, row):
+            key = instance.key(row)
+            slots = patch_mod.claim_slots(instance.blocks(candidate).get(key)) if key is not None else None
+            claim = row.get("claim")
+            return slots is not None and (claim is None or type(claim) is int and 0 <= claim < len(slots))
+        with patch.object(patch_mod.ReviewPatch, "locatable", previous_locatable):
+            previous_focus = reviewer.focus(draft, issues)
+        with TemporaryDirectory() as directory:
+            calls = []
+            ctx = SimpleNamespace(task={}, evidence={}, payload={"scope": "all"}, root=Path(directory),
+                                  generate=lambda prompt, payload: calls.append(payload) or {"issues": [deepcopy(issue)]})
+            merged = (None, {}, None, [], None, None)
+            first, key = pipeline_mod.global_audit(ctx, {"title": "test"}, sections, merged)
+            replay, replay_key = pipeline_mod.global_audit(ctx, {"title": "test"}, sections, merged)
+        self.assertEqual((first, replay, key), ([issue], [issue], replay_key))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(reviewer.flagged(draft, {"A1": dict(replay[0], section=None)}), {(None, 0): {None}})
+        self.assertEqual(reviewer.focus(draft, {"A1": dict(replay[0], section=None)}), previous_focus)
+        self.assertIsNotNone(reviewer.location_error(draft, dict(recorded_issue, claim=None)))
 
     def test_global_duplicate_can_locate_two_distinct_table_notes(self):
         table = {"kind": "table", "headers": ["item"], "rows": [{"cells": ["value"], "evidence_ids": []}],

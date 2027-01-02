@@ -104,7 +104,7 @@ class RevisionDeletionTests(unittest.TestCase):
         for other in (dict(section=1, block=0, claim=1), dict(section=None, block=0, claim=None)):
             self.assertIsNotNone(reviewer.location_error(draft, {**issue, 'other': other}))
 
-    def run_synthesis(self, *, repeated=FACT, review=False, audit=False, temp=None, other=OTHER, verdict=None, fact=FACT):
+    def run_synthesis(self, *, repeated=FACT, review=False, audit=False, temp=None, other=OTHER, verdict=None, fact=FACT, note_review=False):
         ids = [eid(number) for number in range(3)]
         texts = (fact, repeated, other)
         evidence = {key: dict(id=key, source="sources/a.txt", location=f"line {number}", quote=text, summary=text,
@@ -125,7 +125,7 @@ class RevisionDeletionTests(unittest.TestCase):
                                         for group in data["groups"]}}
             if prompt.startswith("COLLABORATION independent"):
                 return {"issues": [dict(severity="major", section=1, block=0, claim=0, target="第二组首句",
-                                        type='repeated_fact', other=dict(section=0, block=0, claim=0),
+                                        type='repeated_fact', other=dict(section=0, block=0, claim=None if note_review else 0),
                                         problem="与第一组重复", evidence="同一预测", suggestion="记录")]
                         if review and "sections" in data["draft"] else []}
             if prompt.startswith("COLLABORATION main adjudication"):
@@ -146,7 +146,7 @@ class RevisionDeletionTests(unittest.TestCase):
             if prompt.startswith("Synthesize global abstract"):
                 return {"abstract": [dict(text=other, evidence_ids=[ids[2]])]}
             claims = [dict(text=row["quote"], evidence_ids=[key]) for key, row in data["evidence"].items()]
-            return {"blocks": [paragraph(*claims)]}
+            return {"blocks": [dict(kind="table", headers=["item"], rows=[dict(cells=[claim["text"]], evidence_ids=claim["evidence_ids"]) for claim in claims], note="review note") if note_review else paragraph(*claims)]}
 
         def stored_outline(ctx, path):
             outline = dict(title="研究材料", sections=[dict(title="第一组判断", items=[0]),
@@ -228,6 +228,12 @@ class RevisionDeletionTests(unittest.TestCase):
         self.assertIn('第一组判断', notice)
         self.assertIn('第二组判断', notice)
         self.assertFalse(any(prompt.startswith('Repair only the supplied failing blocks') for prompt, _ in requests))
+
+    def test_unit_review_accepts_other_block_note(self):
+        with TemporaryDirectory() as temp:
+            self.run_synthesis(review=True, note_review=True, temp=temp)
+            record = common.load_record(Path(temp) / 'first' / 'numeric-duplicate-notices.json')
+        self.assertTrue(any(note.startswith('\u5ba1\u67e5\u6307\u51fa') and 'review note' in note for note in record['notes']))
 
     def test_unit_review_nonnumeric_repeat_is_recorded_without_adjudication(self):
         text = '机构支持该项目。'

@@ -117,6 +117,16 @@ def sentence_at(drafts, place):
     return found, group[position]
 
 
+def distinct_locations(drafts, first, other):
+    """Both reviewed locations must exist and address different units."""
+    if not isinstance(other, dict) or set(other) != {'section', 'block', 'claim'}:
+        return False
+    second = (other['section'], other['block'], other['claim'])
+    if any(type(place[0]) is not int and place[0] is not None for place in (first, second)):
+        return False
+    return first != second and sentence_at(drafts, first) is not None and sentence_at(drafts, second) is not None
+
+
 def place_name(block, place, positions=None, task=None):
     """Where a reader finds a draft sentence or table row: the page's section, paragraph and sentence or row."""
     section, number, claim = place
@@ -385,26 +395,23 @@ class ReviewPatch:
         if (self.section_evidence is not None and type(section) is not int
                 or self.section_evidence is None and section is not None
                 or type(block) is not int or 'claim' not in issue or claim is not None and type(claim) is not int
-                or not self.locatable(draft, issue)):
+                or sentence_at(self.drafts(draft), (section, block, claim)) is None):
             return f"invalid section/block/claim {section!r}/{block!r}/{claim!r}"
-        if claim is None and not self.blocks(draft)[(section, block)].get('note'):
-            return f"no block note at {section!r}/{block!r}"
         if issue.get('type') == 'repeated_fact':
-            other = issue.get('other')
-            if (not isinstance(other, dict) or set(other) != {'section', 'block', 'claim'}
-                    or (self.section_evidence is not None and type(other['section']) is not int)
-                    or (self.section_evidence is None and other['section'] is not None)
-                    or type(other['claim']) is not int
-                    or not self.locatable(draft, other)
-                    or (other['section'], other['block'], other['claim']) == (section, block, claim)):
+            if not distinct_locations(self.drafts(draft), (section, block, claim), issue.get('other')):
                 return 'repeated fact must name a different sentence with other {section, block, claim}'
         return None
 
     def locatable(self, draft, issue):
-        key = self.key(issue)
-        slots = claim_slots(self.blocks(draft).get(key)) if key is not None else None
-        claim = issue.get("claim")
-        return slots is not None and (claim is None or type(claim) is int and 0 <= claim < len(slots))
+        """A missing or null claim targets the whole claim-bearing block, not necessarily a note."""
+        section = issue.get('section')
+        if (self.section_evidence is not None and type(section) is not int
+                or self.section_evidence is None and section is not None):
+            return False
+        claim = issue.get('claim')
+        if claim is None:
+            return claim_slots(self.blocks(draft).get(self.key(issue))) is not None
+        return sentence_at(self.drafts(draft), (section, issue.get('block'), claim)) is not None
 
     def drafts(self, draft):
         """{section: draft} of the unit, the single draft under section None."""
