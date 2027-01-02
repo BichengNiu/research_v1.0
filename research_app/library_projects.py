@@ -181,9 +181,7 @@ def _select(db, root, folder, project_id, scope, confirmation, generate, run_hea
                              sources=[dict(source=source,label=book["fields"].get("title",{}).get("value",source))
                                       for source,book in books.items()])
             state.pop("selection_request",None)
-            if progress:
-                jobs_mod.add_calls(state, progress.calls)
-                state["reused_steps"] = progress.reused
+            jobs_mod.account_progress(state, progress)
             state["selection_execution"] = dict(run=run, service_changes=state.get("service_changes", []),
                                                 model_calls=state.get("model_calls", 0))
             # The service that reviewed each run, so a later comparison can name what changed.
@@ -317,6 +315,7 @@ def queue_selection(root,project_id,state,scope,confirmation):
 
 def execute_job(root,project_id,revision,*,api_key=None,generate=None,progress=None):
     """Run the queued job once as the single writer; failures block the project with their cause."""
+    progress = progress or jobs_mod.JobProgress()
     root = Path(root).resolve()
     folder = folder_for(root,project_id)
     with projects_mod.project_lock(folder,timeout=5), closing(storage.open_library(root/"research.db")) as db:
@@ -325,16 +324,15 @@ def execute_job(root,project_id,revision,*,api_key=None,generate=None,progress=N
         if state["revision"] != revision or phase not in BACKGROUND_JOBS:
             return state
         run = None
-        if progress:
-            progress.open_ledger(folder, revision)
-        try:
-            if generate is None and phase in AI_JOBS:
-                generate = jobs_mod.job_generator(state,api_key,compact=phase != SELECTION_JOB,progress=progress)
+        selected = False
+        def work(generate):
+            nonlocal run, selected
             if phase == SELECTION_JOB:
                 request = state["selection_request"]
                 _select(db,root,folder,project_id,request["scope"],request["confirmation"],generate,
                         run_head=request["head"], frozen_versions=request.get("versions"), progress=progress)
-                return read_state(db,project_id)
+                selected = True
+                return
             # Restore the selected run and previous drafts/results only as needed.
             if not (folder/"output").is_dir():
                 library_artifacts.materialize(db,root,project_id,folder)
@@ -346,11 +344,11 @@ def execute_job(root,project_id,revision,*,api_key=None,generate=None,progress=N
                 run = state.get("synth_run")
             read_selection(root,project_id,retrieve_run)
             jobs_mod.JOBS[phase](folder,state,generate)
-        except Exception as exc:
-            jobs_mod.block_job(state,phase,exc,api_key)
-        if progress:
-            jobs_mod.add_calls(state, progress.calls)
-            state["reused_steps"] = progress.reused
+        jobs_mod.run_queued(folder, state, api_key, progress, work, generate=generate,
+                            ai_job=phase in AI_JOBS, compact=phase != SELECTION_JOB)
+        if selected:
+            (folder/jobs_mod.CALL_LEDGER).unlink(missing_ok=True)
+            return read_state(db,project_id)
         state["revision"] = revision+1
         with library_artifacts.transaction(db, root) as touched:
             if read_state(db,project_id)["revision"] != revision:

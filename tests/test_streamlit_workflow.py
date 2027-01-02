@@ -372,7 +372,7 @@ class StreamlitWorkflow(LoggedInSubscriptions):
         self.assertEqual(document["chunks"][0]["location"], "Production!A1:B1")
         self.assertIn("Forecast!B1", document["issues"][0])
 
-    def test_two_review_gates_and_publication(self):
+    def test_intake_review_and_batch_rejects_synthesis(self):
         from test_synthesize import section_model
 
         def fake_model(system, data, *, api_key, **settings):
@@ -435,27 +435,12 @@ class StreamlitWorkflow(LoggedInSubscriptions):
                 self.assertNotIn("task", state)
                 with self.assertRaises(ValueError):
                     jobs_mod.mutate(folder, state["revision"] - 1, state["phase"], phase="synthesis_queued")
-                _,_,atoms,checksum = selection.catalog(folder,state["catalog_run"])
-                request = dict(run="selection",objective=task["objective"])
-                generate = jobs_mod.job_generator(state,"test-key",compact=False)
-                policy = selection_mod.selection_policy(generate.execution_identity)
-                decisions, receipts = selection_mod.review_selection(folder,request,generate,atoms,policy)
-                selection.publish(folder,request["run"],state["catalog_run"],task["objective"],decisions,
-                                      catalog_hash=checksum,review_receipts=receipts,policy=policy)
                 jobs_mod.mutate(folder, state["revision"], state["phase"], phase="synthesis_queued",
-                           synth_run="synth", task=task, retrieve_run=request["run"])
+                           synth_run="synth", task=task, retrieve_run="retrieve")
                 jobs_mod.work_once(folder, "test-key")
                 state = projects_mod.read(state_path)
-                self.assertEqual(state["phase"], "draft_review", state)
+                self.assertEqual(state["phase"], "synthesis_queued", state)
                 self.assertFalse((folder / "output/synth").is_dir())
-                jobs_mod.mutate(folder, state["revision"], state["phase"], phase="publish_queued")
-                jobs_mod.work_once(folder, None)
-                state = projects_mod.read(state_path)
-                self.assertEqual(state["phase"], "published", state)
-                self.assertEqual(state["history"][0]["audit"]["source_truth"], "unverified")
-                self.assertTrue((folder / "output/synth/synthesis.html").is_file())
-                publication = projects_mod.read(folder / "output/synth/synthesis.json")
-                self.assertEqual(publication["publication"]["references"][0]["title"], "Annual report")
                 self.assertNotIn("test-key", state_path.read_text(encoding="utf-8"))
 
 

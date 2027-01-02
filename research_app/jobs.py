@@ -35,6 +35,7 @@ JOBS = {"bibliography_queued": intake.bibliography,
         "analysis_execute_queued": analysis_mod.analysis_execute_job, "analysis_search_queued": analysis_mod.analysis_search_job,
         "analysis_web_queued": analysis_mod.analysis_web_job}
 AI_JOBS = JOBS.keys() - {"publish_queued","analysis_search_queued","analysis_web_queued"}
+BATCH_JOBS = {"bibliography_queued", "retrieve_queued"}
 
 
 # Calls of the running job that its saved state does not include yet.
@@ -372,7 +373,34 @@ def calls_total_text(state):
     return f"累计 {state['calls_total']} 次 AI 调用" if "calls_total" in state else "累计 AI 调用次数：未记录"
 
 
+def account_progress(state, progress):
+    if progress:
+        add_calls(state, progress.calls)
+        state["model_call_counts"] = dict(Counter(state.get("model_call_counts", {})) + progress.counts)
+        state["empty_repair_responses"] = state.get("empty_repair_responses", 0) + progress.empty_repairs
+        state["skipped_repairs"] = dict(Counter(state.get("skipped_repairs", {})) + progress.skipped_repairs)
+        state["reused_steps"] = state.get("reused_steps", 0) + progress.reused
+
+
+def run_queued(folder, state, api_key, progress, work, *, generate=None, ai_job=True, compact=True):
+    phase = state["phase"]
+    if progress:
+        progress.open_ledger(folder, state["revision"])
+    try:
+        if progress and phase == "synthesis_queued" and state.get("synth_run"):
+            progress.response_dir = folder / "checkpoints" / state["synth_run"] / "responses"
+            progress.response_namespace = common.key(
+                [state["provider"], state["ai_settings"], state.get("checkpoint_service") or {}])
+        if generate is None and ai_job:
+            generate = job_generator(state, api_key, compact=compact, progress=progress)
+        work(generate)
+    except Exception as exc:
+        block_job(state, phase, exc, api_key)
+    account_progress(state, progress)
+
+
 def work_once(folder, api_key, expected_revision=None, progress=None):
+    progress = progress or JobProgress()
     try:
         with projects.project_lock(folder):
             path = folder / "state.json"
@@ -380,7 +408,7 @@ def work_once(folder, api_key, expected_revision=None, progress=None):
             if state is None:
                 return
             phase = state["phase"]
-            if phase not in JOBS or (expected_revision is not None and
+            if phase not in BATCH_JOBS or (expected_revision is not None and
                                      state["revision"] != expected_revision):
                 return
             provider = state["provider"]
@@ -388,23 +416,8 @@ def work_once(folder, api_key, expected_revision=None, progress=None):
                 return
             for field in ERROR_FIELDS:
                 state.pop(field, None)
-            if progress:
-                progress.open_ledger(folder, state["revision"])
-            try:
-                if progress and phase == "synthesis_queued" and state.get("synth_run"):
-                    progress.response_dir = folder / "checkpoints" / state["synth_run"] / "responses"
-                    progress.response_namespace = common.key(
-                        [provider, state["ai_settings"], state.get("checkpoint_service") or {}])
-                generate = job_generator(state, api_key, progress=progress) if phase in AI_JOBS else None
-                JOBS[phase](folder, state, generate)
-            except Exception as exc:
-                block_job(state, phase, exc, api_key)
-            if progress:
-                add_calls(state, progress.calls)
-                state["model_call_counts"] = dict(Counter(state.get("model_call_counts", {})) + progress.counts)
-                state["empty_repair_responses"] = state.get("empty_repair_responses", 0) + progress.empty_repairs
-                state["skipped_repairs"] = dict(Counter(state.get("skipped_repairs", {})) + progress.skipped_repairs)
-                state["reused_steps"] = state.get("reused_steps", 0) + progress.reused
+            run_queued(folder, state, api_key, progress, lambda generate: JOBS[phase](folder, state, generate),
+                       ai_job=phase in AI_JOBS)
             state["revision"] += 1
             projects.save(path, state)
             (folder / CALL_LEDGER).unlink(missing_ok=True)

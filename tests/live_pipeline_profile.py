@@ -132,7 +132,11 @@ def run():
             with closing(storage.open_library(root/"research.db")) as db:
                 return projects.read_state(db,pid)
         def select():
-            run,verified=projects.select(root,pid,{},"测试研究者确认全库范围",jobs_mod.job_generator(state(),key,compact=False))
+            queued=projects.queue_selection(root,pid,state(),{},"测试研究者确认全库范围")
+            selected=projects.execute_job(root,pid,queued["revision"],api_key=key,progress=jobs_mod.JobProgress())
+            check(selected,"evidence_review")
+            run=selected["catalog_run"]
+            verified=projects.read_selection(root,pid,run)
             plan,audit,atoms,_=verified
             assert plan["scope"]=={} and atoms
             assert all("control" not in atom["summary"].lower() and "blue chairs" not in atom["quote"].lower() and "opens on Monday" not in atom["quote"] for atom in atoms.values())
@@ -147,7 +151,10 @@ def run():
         run=step("full-library-semantic-selection",select)
         def reuse():
             before=len(calls)
-            second,verified=projects.select(root,pid,{},"测试研究者确认全库范围",jobs_mod.job_generator(state(),key,compact=False))
+            queued=projects.queue_selection(root,pid,state(),{},"测试研究者确认全库范围")
+            selected=projects.execute_job(root,pid,queued["revision"],api_key=key,progress=jobs_mod.JobProgress())
+            check(selected,"evidence_review")
+            second=selected["catalog_run"]
             assert len(calls)==before and second==run
             return second
         run=step("selection-reuse-no-ai",reuse)
