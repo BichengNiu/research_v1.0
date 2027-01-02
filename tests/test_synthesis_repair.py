@@ -19,6 +19,7 @@ from research_app.stages.synthesis import pipeline as pipeline_mod
 from research_app.stages.synthesis import plan as plan_mod
 from research_app.stages.synthesis import repair as repair_mod
 from research_app.stages.synthesis import review as review_mod
+from research_app.stages.synthesis import section as section_mod
 from research_app.stages.synthesis import wire as wire_mod
 from research_app.stages.synthesis import collaboration as collaboration_mod
 from research_app import calls as calls_mod
@@ -729,7 +730,7 @@ class GlobalReviewBlock(unittest.TestCase):
                 revised['blocks'][0]['rows'][0]['note'] = '同比'
             with TemporaryDirectory() as temp, \
                  patch.object(pipeline_mod, 'generate_repair', return_value=revised) as generate, \
-                 patch.object(pipeline_mod, 'revalidated', side_effect=lambda ctx, draft, section, **kw: dict(section, draft=draft)), \
+                 patch.object(section_mod, 'revalidated', side_effect=lambda ctx, draft, section, **kw: dict(section, draft=draft)), \
                  patch.object(pipeline_mod, 'merged_validation', return_value='merged'), \
                  patch.object(pipeline_mod, 'save_sections'), \
                  patch.object(pipeline_mod, 'verify_global_repairs', return_value=expected):
@@ -748,7 +749,7 @@ class GlobalReviewBlock(unittest.TestCase):
                     'E' + 'd' * 24: row(IDS[1], relevance='direct', value=9, quote='另一节的数据行'),
                     'E' + 'e' * 24: row(IDS[1], relevance='indirect', value=None, quote='间接背景'),
                     'E' + 'f' * 24: row(IDS[2], source='other', relevance='necessary_context')}
-        rows = context_mod.source_necessary_context(evidence, subset)
+        rows = section_mod.source_necessary_context(evidence, subset)
         self.assertEqual([item['quote'] for item in rows], ['最近季度与上年同季度比较', '每年计算一次'])
         self.assertEqual(rows[0], dict(source=EVIDENCE[IDS[1]]['source'], report_label='工作簿',
                                        location='Notes!A3:B3', quote='最近季度与上年同季度比较'))

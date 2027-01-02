@@ -10,6 +10,7 @@ from research_app import calls
 from research_app.stages import selection as selection_mod
 from research_app.stages.source_blocks import source_blocks
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, patch as patch_mod
+from research_app.stages.synthesis import section as section_mod
 
 def stated_fact(row):
     """Identity of an attributed numeric statement across its text and table extractions."""
@@ -275,15 +276,12 @@ def assemble_sections(outline, sections, evidence=None):
                        if eid in evidence}
             for eid in borrowed:
                 row = evidence.get(eid)
-                if (not row or row['source'] not in sources
-                        or not (row.get('relevance') == 'necessary_context'
-                                or row.get('relevance') == 'direct' and row.get('value') is None)):
+                if not row or row['source'] not in sources or not section_mod.necessary(row):
                     raise ValueError('借用证据不属于本节同源必要上下文')
         overlap = dispositions.keys() & candidate["dispositions"].keys()
         for eid in overlap:
             row = evidence.get(eid) if evidence is not None else None
-            if not row or not (row.get('relevance') == 'necessary_context'
-                               or row.get('relevance') == 'direct' and row.get('value') is None) or (
+            if not row or not section_mod.necessary(row) or (
                     eid in owners and eid not in borrowed):
                 raise ValueError("分节证据重复")
         for eid, decision in candidate['dispositions'].items():
