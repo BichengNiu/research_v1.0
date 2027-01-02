@@ -395,7 +395,7 @@ class ReviewPatch:
         if (self.section_evidence is not None and type(section) is not int
                 or self.section_evidence is None and section is not None
                 or type(block) is not int or 'claim' not in issue or claim is not None and type(claim) is not int
-                or not self.locatable(draft, issue)):
+                or sentence_at(self.drafts(draft), (section, block, claim)) is None):
             return f"invalid section/block/claim {section!r}/{block!r}/{claim!r}"
         if issue.get('type') == 'repeated_fact':
             if not distinct_locations(self.drafts(draft), (section, block, claim), issue.get('other')):
@@ -403,11 +403,15 @@ class ReviewPatch:
         return None
 
     def locatable(self, draft, issue):
+        """A missing or null claim targets the whole claim-bearing block, not necessarily a note."""
         section = issue.get('section')
         if (self.section_evidence is not None and type(section) is not int
-                or self.section_evidence is None and section is not None or 'claim' not in issue):
+                or self.section_evidence is None and section is not None):
             return False
-        return sentence_at(self.drafts(draft), (section, issue.get('block'), issue['claim'])) is not None
+        claim = issue.get('claim')
+        if claim is None:
+            return claim_slots(self.blocks(draft).get(self.key(issue))) is not None
+        return sentence_at(self.drafts(draft), (section, issue.get('block'), claim)) is not None
 
     def drafts(self, draft):
         """{section: draft} of the unit, the single draft under section None."""

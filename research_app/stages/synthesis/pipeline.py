@@ -507,7 +507,7 @@ def global_audit(ctx, outline, sections, merged):
                 issue["block"] = None
             if claim is not None and type(claim) is not int:
                 raise ValueError("全局问题的 claim 必须是整数句子序号或 null")
-            if issue.get("block") is not None:
+            if issue.get("block") is not None and claim is not None:
                 drafts = {index: section['draft'] for index, section in enumerate(sections)}
                 if patch_mod.sentence_at(drafts, (indices[0], block, claim)) is None:
                     issue["block"] = issue["claim"] = None
