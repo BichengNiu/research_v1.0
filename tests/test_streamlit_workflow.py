@@ -19,8 +19,6 @@ from research_app import chatgpt
 from research_core import common
 from research_app import host
 from research_core import ingest
-from research_core import selection
-from research_app.stages import selection as selection_mod
 from research_app.stages.synthesis import wire as wire_mod
 from research_app.stages.synthesis import collaboration as collaboration_mod
 from research_core import retrieve
