@@ -28,11 +28,13 @@ def checkpoints(root):
                  location="word/document.xml/body/1")
     document = dict(parse_status="parsed", source="sources/report.docx", source_hash="sha256:" + "0" * 64, chunks=[chunk])
     calls = Counter()
-    extract = atoms.AtomWorkflow().extraction
-
     def model(prompt, payload):
         calls["extract" if "extraction pass" in prompt else "check"] += 1
-        return extract(prompt, payload)
+        if "target" not in payload:
+            return {"reviews": {"CHr": dict(reason="Checked", reject={}, add=[], numbers={})}}
+        atom = dict(chunk_id="CHr", quote=chunk["text"], quote_start=0, summary=chunk["text"], subjects=["oil"],
+                    information_type="事实事件", information_subtype="客观状态", classification_reason="Source wording")
+        return {"evidence": [atom], "reasons": {"CHr": "Reviewed"}}
 
     atoms.extract_bundle(document, dict(parse_checksum=common.key(document)), [], root / "extract",
                          model, report_label="Report", on_progress=lambda *args, **kwargs: None)

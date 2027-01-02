@@ -16,7 +16,8 @@ from research_app import jobs as jobs_mod
 from research_core import ingest
 from research_core import validate
 from research_app.stages.extraction import batches, passes
-from test_atom_workflow import word_document
+from test_atom_workflow import (block_numbers, block_text, retrieve_with_model, wire_atom, wire_reviews,
+                                word_document)
 from test_synthesize import retrieval
 
 
@@ -39,33 +40,32 @@ def mixed_intake(root, *, provider="deepseek", credential_secret="fixture-secret
     return folder, state
 
 
-def intake_model(prompt, payload, *, fail=False, **options):
-    if "target" in payload:
+PDF_LINES = ("Annual growth was", "Emissions fell")
+
+
+def pdf_request(data):
+    return any(line in block_text(data, key) for key in data["target"] for line in PDF_LINES)
+
+
+def intake_model(prompt, data, *, fail=False):
+    if prompt.startswith("Adjudicate"):
+        return {"numbers": {}}
+    if prompt.startswith("Extract"):
         evidence = []
-        reasons = {}
-        for row in payload["target"]:
-            cid, quote = row["chunk_id"], row["text"]
-            numbers = validate.numeric_spans(row)
-            reasons[cid] = "Checked original text"
-            if not numbers or not numbers[0][2].endswith("%"):
-                continue
-            start, _, literal = numbers[0]
-            evidence.append(dict(chunk_id=cid, quote=quote, quote_start=0, summary=quote, subjects=["Growth"],
-                indicator="Growth", reference_period="2026", value_literal=literal,
-                value_start=start, value=literal[:-1], unit="%",
-                information_type="事实数据", information_subtype="水平数据", classification_reason="Printed value"))
-        return dict(evidence=evidence, reasons=reasons)
-    reviews = {}
-    for row in payload["chunks"]:
-        if fail and row["location"].startswith("page "):
-            raise host.InvalidModelOutput('partial numeric range: {"id":"CH000","hash":"sha256:test"}')
-        reviews[row["chunk_id"]] = dict(reason="Checked original text", reject={}, add=[], numbers={})
-    return dict(reviews=reviews)
+        for key in data["target"]:
+            numbers = list(block_numbers(data, key).items())
+            if numbers and numbers[0][1]["token"].endswith("%"):
+                evidence.append(wire_atom(numbers[0][0], block_text(data, key), "水平数据", ["Growth"],
+                                          indicator="Growth", reference_period="2026", unit="%"))
+        return {"evidence": evidence, "reasons": dict.fromkeys(data["target"], "Checked original text")}
+    if fail and pdf_request(data):
+        raise host.InvalidModelOutput('partial numeric range: {"id":"CH000","hash":"sha256:test"}')
+    return wire_reviews(data, "Checked original text")
 
 
 def pause_mixed_intake(folder, state):
     try:
-        batches.retrieve_job(folder, state, lambda *args, **kwargs: intake_model(*args, **kwargs, fail=True))
+        retrieve_with_model(folder, state, lambda *args: intake_model(*args, fail=True))
     except passes.BatchReviewError as exc:
         jobs_mod.block_job(state, "retrieve_queued", exc, None)
         projects_mod.save(folder / "state.json", state)
@@ -114,7 +114,7 @@ class SharedIntake(unittest.TestCase):
         self.assertTrue(folder.exists())
         state["phase"] = "retrieve_queued"
         with patch.object(batches, "prepare_atom_work", wraps=batches.prepare_atom_work) as work:
-            batches.retrieve_job(folder, state, intake_model)
+            retrieve_with_model(folder, state, intake_model)
         self.assertEqual([call.args[1]["source"] for call in work.call_args_list], [pdf])
         projects_mod.save(folder / "state.json", state)
         self.assertEqual(library_ingest.publish_batch(self.root, folder, self.compare), 1)
@@ -223,13 +223,13 @@ class SharedIntake(unittest.TestCase):
             folder, state = mixed_intake(Path(data) / "unified")
             pdf, = [row["source"] for row in state["sources"] if row["label"] == "estimates.pdf"]
 
-            def model(prompt, payload, **options):
-                if any(row["location"].startswith("page ") for row in payload.get("chunks", [])):
+            def model(prompt, data):
+                if prompt.startswith("Recheck") and pdf_request(data):
                     raise host.InvalidModelOutput("模型响应缺少正文判断")
-                return intake_model(prompt, payload, **options)
+                return intake_model(prompt, data)
 
             with self.assertRaises(passes.BatchReviewError) as failure:
-                batches.retrieve_job(folder, state, model)
+                retrieve_with_model(folder, state, model)
             jobs_mod.block_job(state, "retrieve_queued", failure.exception, None)
             projects_mod.save(folder / "state.json", state)
             self.assertEqual(set(state["extraction_issues"]), {pdf})
@@ -241,7 +241,7 @@ class SharedIntake(unittest.TestCase):
             self.assertIn("resume-ai-settings", {panel.key for panel in ui.expander})
             state["phase"] = "retrieve_queued"
             with patch.object(batches, "prepare_atom_work", wraps=batches.prepare_atom_work) as work:
-                batches.retrieve_job(folder, state, intake_model)
+                retrieve_with_model(folder, state, intake_model)
             self.assertEqual([call.args[1]["source"] for call in work.call_args_list], [pdf])
             self.assertEqual(state["phase"], "evidence_review")
 

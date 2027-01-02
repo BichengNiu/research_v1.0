@@ -558,7 +558,7 @@ class StreamlitWorkflow(LoggedInSubscriptions):
             original_save(path, value, **options)
 
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "2"}), \
-                patch.object(contracts_mod, "ATOM_OUTPUT_TOKENS", 20 * batches_mod.atom_output_estimate({"text": "Publication credits"}, 0)), \
+                patch.object(contracts_mod, "COMPACT_ATOM_OUTPUT_LIMIT", 20 * batches_mod.atom_output_estimate({"text": "Publication credits"}, 0)), \
                 patch.object(common, "save_record", side_effect=save):
             checkpoint = Path(scratch) / "checkpoints"
             records = batches_mod.atom_checkpoint(checkpoint, job, [], interrupted, "Report")
@@ -604,7 +604,7 @@ class StreamlitWorkflow(LoggedInSubscriptions):
         for failing_stage in ("extract", "review"):
             with self.subTest(stage=failing_stage), TemporaryDirectory() as scratch, patch.dict(
                 os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "1"}
-            ), patch.object(contracts_mod, "ATOM_OUTPUT_TOKENS", 20 * batches_mod.atom_output_estimate({"text": "Publication credits"}, 0)):
+            ), patch.object(contracts_mod, "COMPACT_ATOM_OUTPUT_LIMIT", 20 * batches_mod.atom_output_estimate({"text": "Publication credits"}, 0)):
                 checkpoint = Path(scratch)
                 progress, interrupted, resumed = [], [], []
 
@@ -693,7 +693,7 @@ class StreamlitWorkflow(LoggedInSubscriptions):
         second = dict(reviews=compact_review_rows({"1": dict(reason="已核对", edits=[])}))
         with TemporaryDirectory() as scratch, patch.object(host, "model", side_effect=[first, second]) as transport:
             generate = jobs_mod.job_generator(state, "test-key")
-            self.assertTrue(protocol_mod.uses_compact_atom_protocol(generate))
+            self.assertEqual(generate.execution_identity[-1], contracts_mod.COMPACT_ATOM_PROTOCOL)
             bundle = extract_bundle(doc, {"parse_checksum": "deepseek-compact"}, [], Path(scratch),
                                     generate, report_label="Report", on_progress=Mock())
             self.assertEqual(transport.call_count, 2)
@@ -702,7 +702,8 @@ class StreamlitWorkflow(LoggedInSubscriptions):
                 self.assertNotIn("output_schema", call.kwargs)
                 self.assertIn("taxonomy", call.args[1])
             self.assertEqual(transport.call_args_list[1].args[1]["numbers"]["n1"]["kept_by"], ["e1"])
-            self.assertFalse(protocol_mod.uses_compact_atom_protocol(jobs_mod.job_generator(dict(state, phase="evidence_review"), "test-key")))
+            self.assertNotIn(contracts_mod.COMPACT_ATOM_PROTOCOL,
+                             jobs_mod.job_generator(dict(state, phase="evidence_review"), "test-key").execution_identity)
         atom, = bundle["evidence"]
         self.assertEqual((atom["quote_start"], atom["value_literal"], atom["value"], atom["geography"]),
                          (0, "4%", "4", "阿联酋"))
@@ -1425,7 +1426,7 @@ class StreamlitWorkflow(LoggedInSubscriptions):
             return {"reviews": {r["chunk_id"]: {"reason": "Checked", "reject": {}, "add": [], "numbers": {}}
                                 for r in payload["chunks"]}}
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": "2"}), \
-                patch.object(contracts_mod, "ATOM_OUTPUT_TOKENS", 20 * batches_mod.atom_output_estimate({"text": "Publication credits"}, 0)):
+                patch.object(contracts_mod, "COMPACT_ATOM_OUTPUT_LIMIT", 20 * batches_mod.atom_output_estimate({"text": "Publication credits"}, 0)):
             checkpoint = Path(scratch) / "checkpoints"
             records = batches_mod.atom_checkpoint(checkpoint, job, [], generate, "Report")
             with self.assertRaises(passes_mod.BatchReviewError):
@@ -2668,7 +2669,7 @@ class ModelTransportRobustness(unittest.TestCase):
         state = dict(provider="deepseek", ai_settings=projects_mod.resolve_ai_settings("deepseek"), phase="retrieve_queued")
         progress = jobs_mod.JobProgress()
         generate = jobs_mod.job_generator(state, "test-key", progress=progress)
-        self.assertTrue(protocol_mod.uses_compact_atom_protocol(generate))
+        self.assertEqual(generate.execution_identity[-1], contracts_mod.COMPACT_ATOM_PROTOCOL)
         calls_mod.note_reused(generate)
         calls_mod.note_reused(generate)
         self.assertEqual(progress.reused, 2)

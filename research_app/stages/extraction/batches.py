@@ -12,7 +12,7 @@ from research_core import common
 from research_core import retrieve
 from research_core import validate
 from research_app import calls, host, projects
-from research_app.stages.extraction import contracts, protocol, passes
+from research_app.stages.extraction import contracts, passes
 
 
 def same_sheet(chunks, index, indexes):
@@ -50,15 +50,14 @@ def atom_output_estimate(chunk, number_count):
     return 40 + 2 * len(chunk["text"]) + 120 * number_count
 
 
-def planned_batches(chunks, required, sizes, outputs, *, output_limit=None, prefer_headings=True):
-    """Keep whole documents when they fit; prefer headings only when splitting."""
-    output_limit = contracts.ATOM_OUTPUT_TOKENS if output_limit is None else output_limit
+def planned_batches(chunks, required, sizes, outputs, *, output_limit=None):
+    """Keep whole documents when they fit."""
+    output_limit = contracts.COMPACT_ATOM_OUTPUT_LIMIT if output_limit is None else output_limit
     start = 0
     while start < len(chunks):
         end = start
         target_bytes = output = 0
         context = set()
-        heading = None
         while end < len(chunks):
             next_context = context | required[end]
             # Budget adjacent context as well as the first-pass candidate payload.
@@ -67,14 +66,10 @@ def planned_batches(chunks, required, sizes, outputs, *, output_limit=None, pref
             next_bytes = target_bytes + sizes[end] + sum(sizes[i] for i in visible if not start <= i <= end)
             if end > start and (next_output > output_limit or next_bytes + 4 * next_output > contracts.ATOM_INPUT_BYTES):
                 break
-            if prefer_headings and end > start and chunks[end]["kind"] == "heading":
-                heading = end
             target_bytes += sizes[end]
             output = next_output
             context = next_context
             end += 1
-        if end < len(chunks) and heading is not None:
-            end = heading
         yield start, end
         start = end
 
@@ -135,13 +130,12 @@ def pending_context(chunks, required, ids, linked=()):
     return [chunks[i] for i in sorted(nearby) if chunks[i]["chunk_id"] not in ids]
 
 
-def batch_context(chunks, *, spans=None, output_limit=None, compact=False):
+def batch_context(chunks, *, spans=None, output_limit=None):
     required = required_context(chunks)
     sizes = [len(common.canonical(passes.model_block(row))) for row in chunks]
     counts = [len(validate.numeric_spans(row) if spans is None else spans[row["chunk_id"]]) for row in chunks]
     outputs = [atom_output_estimate(row, count) for row, count in zip(chunks, counts)]
-    for offset, end in planned_batches(chunks, required, sizes, outputs, output_limit=output_limit,
-                                       prefer_headings=not compact):
+    for offset, end in planned_batches(chunks, required, sizes, outputs, output_limit=output_limit):
         group = chunks[offset:end]
         nearby = set()
         if not all(row["kind"] == "visual_transcription" for row in group):
@@ -191,10 +185,7 @@ def prepare_atom_work(document, job, feedback, checkpoint, generate, report_labe
     tasks = []
     chunks = {row["chunk_id"]: row for row in document["chunks"]}
     spans = {cid: validate.numeric_spans(row) for cid, row in chunks.items()}
-    compact = protocol.uses_compact_atom_protocol(generate)
-    output_limit = contracts.COMPACT_ATOM_OUTPUT_LIMIT if compact else None
-    for offset, end, group, adjacent in batch_context(document["chunks"], spans=spans,
-                                                       output_limit=output_limit, compact=compact):
+    for offset, end, group, adjacent in batch_context(document["chunks"], spans=spans):
         if affected is not None:
             targets = [row for row in group if row["chunk_id"] in affected]
             if not targets:
@@ -334,11 +325,10 @@ def extract_documents(requests, generate, on_progress, on_done, *, flush_progres
                     waiting.append((work, task))
                 else:
                     calls.note_reused(generate)
-    if protocol.uses_compact_atom_protocol(generate):
-        # Start the longest estimated remaining requests early; publish in source order.
-        waiting = deque(sorted(waiting, key=lambda pair: -sum(
-            atom_output_estimate(row, len(pair[1]["spans"][row["chunk_id"]]))
-            for row in pair[1]["group"] if row["chunk_id"] not in pair[1]["record"]["accepted"])))
+    # Start the longest estimated remaining requests early; publish in source order.
+    waiting = deque(sorted(waiting, key=lambda pair: -sum(
+        atom_output_estimate(row, len(pair[1]["spans"][row["chunk_id"]]))
+        for row in pair[1]["group"] if row["chunk_id"] not in pair[1]["record"]["accepted"])))
 
     active, failure = 0, None
     batch_failures = []

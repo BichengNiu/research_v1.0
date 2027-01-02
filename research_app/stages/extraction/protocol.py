@@ -519,11 +519,6 @@ def anchor_visual_quote(atom, text):
         atom.update(quote=row, quote_start=row_start)
 
 
-def uses_compact_atom_protocol(generate):
-    identity = getattr(generate, "execution_identity", None)
-    return isinstance(identity, list) and identity[-1:] == [contracts.COMPACT_ATOM_PROTOCOL]
-
-
 def exact_offset(text, quote, offset, *, value_start=None, value_literal=None):
     try:
         return validate.locate(text, quote, offset)[0]
