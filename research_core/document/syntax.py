@@ -205,12 +205,6 @@ def count_length(text, metric):
     raise ValueError("unknown body count metric")
 
 
-def reject_manual_citations(text, label):
-    # Catch common manual author-year and numeric citations, not all natural-language attribution.
-    require(not re.search(r'[（(][^()（）\n]*[,，]\s*(?:[12]\d{3}[a-z]?|n\.d\.)(?!\s*年)(?=[\s;；,，)）])[^()（）\n]*[)）]|[\[［]\s*\d+(?:\s*[,，、–—-]\s*\d+)*\s*[\]］]', text, re.I),
-            'manual citation not allowed in ' + label)
-
-
 OMISSION_PREFIX = {True: '未纳入重要证据：', False: 'Important evidence omitted: '}
 # Program notices for units the model gave that the source does not print.
 UNIT_PREFIX = {True: '单位待核：', False: 'Unit to verify: '}

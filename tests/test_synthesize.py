@@ -1204,12 +1204,6 @@ class Tests(unittest.TestCase):
         self.invalid(lambda c,md:(c,md.replace('# 测试材料','# 测试材料 #')))
         self.invalid(lambda c,md:(c,'  '+md))
 
-    def test_an_institution_followed_by_a_year_of_data_is_not_a_manual_citation(self):
-        from research_core.document.syntax import reject_manual_citations
-        for text in ('收入增长（迪拜数据与统计机构，2026 年上半年）。', '收入增长（迪拜数据与统计机构，2026年上半年）。'):
-            with self.subTest(text=text):
-                reject_manual_citations(text, 'P001')
-
     def test_unmapped_body_changes_are_still_rejected(self):
         for text in ('（虚构机构, 2026）[999]', '(Smith, 2026a)', '（机构, n.d.）', '[55–67]', '［1，2］'):
             with self.subTest(text=text):
