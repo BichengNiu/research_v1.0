@@ -52,6 +52,32 @@ class InformationSearch(unittest.TestCase):
         row = dict(self.rows[0], subjects=[], geography=None, original_institution="XIMFX")
         self.assertFalse(matches_information(row, "IMF"))
 
+    def test_all_terms_across_fields_and_multiword_aliases(self):
+        row = dict(summary="GDP 增长", geography="UAE")
+        for query in ("阿联酋 GDP", "United Arab Emirates GDP", "GDP　阿联酋"):
+            with self.subTest(query=query):
+                self.assertTrue(matches_information(row, query))
+        self.assertFalse(matches_information(row, "阿联酋 GDP 石油"))
+        self.assertFalse(matches_information(dict(summary="XUAEX GDP"), "阿联酋 GDP"))
+
+    def test_query_token_boundaries(self):
+        cases = {
+            "阿联酋GDP": ["阿联酋", "gdp"], "GDP阿联酋": ["gdp", "阿联酋"],
+            "阿联酋，GDP": ["阿联酋", "gdp"], "石油、产量": ["石油", "产量"],
+            "A股": ["a股"], "X射线": ["x射线"], "非OPEC": ["非opec"],
+            "5G": ["5g"], "2026年": ["2026年"], "5月": ["5月"],
+            "1,000": ["1,000"], "石油-产量": ["石油-产量"],
+            "石油+产量": ["石油+产量"], "石油/产量": ["石油/产量"],
+            "économie增长": ["économie", "增长"], "𠀀国GDP": ["𠀀国", "gdp"],
+            "United Arab Emirates": ["united arab emirates"],
+        }
+        for query, expected in cases.items():
+            with self.subTest(query=query):
+                self.assertEqual(search.query_terms(query), expected)
+        row = dict(summary="GDP 产量", geography="UAE", subjects=["石油"])
+        for query in ("阿联酋GDP", "阿联酋，GDP", "石油、产量"):
+            self.assertTrue(matches_information(row, query))
+
     def test_source_metadata(self):
         for query in ("能源报告.pdf", "World   Economic Outlook", "Example Author"):
             self.assertEqual(self.find(query), ["E001"])

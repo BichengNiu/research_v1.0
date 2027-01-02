@@ -56,14 +56,57 @@ def alternatives(term):
     return next((group for group in ALIASES if term in group), (term,))
 
 
+def split_script_boundaries(word):
+    def script(char):
+        name = unicodedata.name(char, "")
+        if name.startswith("CJK UNIFIED IDEOGRAPH-"):
+            return "han"
+        if char.isalpha() and name.startswith("LATIN "):
+            return "latin"
+        return None
+
+    runs = []
+    for char in word:
+        kind = script(char)
+        if runs and runs[-1][0] == kind:
+            runs[-1][1].append(char)
+        else:
+            runs.append((kind, [char]))
+    parts, current = [], []
+    for i, (kind, chars) in enumerate(runs):
+        if i and {runs[i - 1][0], kind} == {"han", "latin"} and len(runs[i - 1][1]) >= 2 and len(chars) >= 2:
+            parts.append("".join(current))
+            current = []
+        current.extend(chars)
+    if current:
+        parts.append("".join(current))
+    return parts
+
+
+def query_terms(query):
+    """Split query separators and qualifying Han/Latin boundaries, preserving aliases."""
+    query = normalize(query.replace("，", " ").replace("、", " "))
+    words = [part for word in query.split() for part in split_script_boundaries(word)]
+    phrases = sorted((alias.split() for group in ALIASES for alias in group if " " in alias),
+                     key=len, reverse=True)
+    terms = []
+    position = 0
+    while position < len(words):
+        phrase = next((parts for parts in phrases if words[position:position + len(parts)] == parts), None)
+        size = len(phrase) if phrase else 1
+        terms.append(" ".join(words[position:position + size]))
+        position += size
+    return terms
+
+
 def matches_information(row, query, *, source_label="", book=None, origin=None):
-    """Search a phrase, with explicit aliases, without mutating evidence or calling AI."""
-    term = normalize(query)
-    if not term:
+    """Require every search term, with explicit aliases, across the available fields."""
+    terms = list(dict.fromkeys(query_terms(query)))
+    if not terms:
         return True
-    parts = search_parts(row, source_label=source_label, book=book, origin=origin)
-    aliases = alternatives(term)
-    return any(_matches(alias, part) for part in map(normalize, parts) for alias in aliases)
+    parts = [normalize(part) for part in search_parts(row, source_label=source_label, book=book, origin=origin)]
+    return all(any(_matches(alias, part) for part in parts for alias in alternatives(term))
+               for term in terms)
 
 
 def related_candidates(atom, rows, *, cache=None):
@@ -152,19 +195,28 @@ def _library_filter(*, query="", source=None, category="全部", period=None,
         conditions.append(sql)
         args.extend(values)
 
-    term = normalize(query)
-    if term:
-        terms = alternatives(term)
-        if all(len(t) >= 3 for t in terms):
+    terms = list(dict.fromkeys(query_terms(query)))
+    if terms:
+        # Start with an indexable term when available; every other term is
+        # checked against the same indexed text through rows, not SQL nesting.
+        first = next((term for term in terms if all(len(t) >= 3 for t in alternatives(term))), terms[0])
+        aliases = alternatives(first)
+        if all(len(t) >= 3 for t in aliases):
             add("a.rowid IN (SELECT rowid FROM atom_search WHERE atom_search MATCH ?)",
-                " OR ".join(fts_phrase(t) for t in terms))
+                " OR ".join(fts_phrase(t) for t in aliases))
         else:
             # FTS5 cannot index one/two-character trigrams. Scan normalized text
             # before decoding candidate payloads; exact semantics are unchanged.
             add("a.rowid IN (SELECT rowid FROM atom_search WHERE " +
-                " OR ".join("instr(text,?)>0" for _ in terms) + ")", *terms)
-        # Also enforce acronym boundaries; short Chinese words are never excluded.
-        add("library_exact_match(v.payload,s.metadata,?)=1", term)
+                " OR ".join("instr(text,?)>0" for _ in aliases) + ")", *aliases)
+        remaining = [alternatives(term) for term in terms if term != first]
+        if remaining:
+            add("EXISTS (SELECT 1 FROM atom_search WHERE rowid=a.rowid AND NOT EXISTS "
+                "(SELECT 1 FROM json_each(?) AS term WHERE NOT EXISTS "
+                "(SELECT 1 FROM json_each(term.value) AS alias WHERE instr(atom_search.text,alias.value)>0)))",
+                json.dumps(remaining, ensure_ascii=False))
+        # Also enforce acronym boundaries and matching within individual fields.
+        add("library_exact_match(v.payload,s.metadata,?)=1", query)
     if source is not None:
         add("s.path=?", source)
     for field, value in (("information_type", None if category == "全部" else category),
