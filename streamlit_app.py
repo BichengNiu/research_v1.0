@@ -16,7 +16,7 @@ from uuid import uuid4
 import streamlit as st
 from filelock import Timeout
 
-from research_app import chatgpt, host, transcription, library_admin, library_host, library_ingest, library_projects, library_publish, library_transfer, search, storage
+from research_app import archive, chatgpt, host, transcription, library_admin, library_host, library_ingest, library_projects, library_publish, library_transfer, search, storage
 
 from research_app import jobs as jobs_mod
 from research_app import projects as projects_mod
@@ -2640,12 +2640,15 @@ def intake_batch_page(folder):
 
 def shared_projects_page(*, create=False):
     root = shared_root()
+    if warning := st.session_state.pop("archive-release-warning", None):
+        st.warning(warning)
     if create:
         with st.container(key="project-create", gap="small"):
             project_back()
             st.header("新建研究项目", anchor=False)
             name = st.text_input("项目名称", max_chars=120, placeholder="例如：阿联酋石油经济研究")
             objective = st.text_area("研究问题", placeholder="希望研究什么问题？")
+            path = archive_path_input(name, "new-archive") if not shared_online() else None
             has_key = bool(shared_deepseek_key())
             with ai_settings_panel("shared-project", key="project-ai-settings", has_deepseek_key=has_key) as (provider, settings):
                 if provider == "deepseek" and not has_key:
@@ -2653,11 +2656,17 @@ def shared_projects_page(*, create=False):
                                if not shared_online() else "创建项目后在项目页填写本项目的 DeepSeek API Key。")
             if st.button("创建研究项目", type="primary"):
                 try:
-                    pid = library_projects.create(root, name, objective, provider=provider,
-                        ai_settings=settings)
-                except ValueError as exc:
+                    if path is None:
+                        pid = library_projects.create(root, name, objective, provider=provider, ai_settings=settings)
+                    else:
+                        pid = uuid4().hex
+                        with archive.bind(pid, path):
+                            library_projects.create(root, name, objective, provider=provider,
+                                                    ai_settings=settings, project_id=pid)
+                except (ValueError, OSError, Timeout) as exc:
                     st.error(str(exc))
                 else:
+                    st.session_state.pop("new-archive-edited", None)
                     save_and_rerun("shared-project/" + pid)
         return
     with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
@@ -2701,6 +2710,14 @@ def project_menu(pid, state, *, key):
 def delete_shared_project(pid, state):
     st.text(state["name"])
     st.caption("仅删除本项目的引用及成果记录；统一资料库与其他项目保持不变。")
+    path = None
+    if not shared_online():
+        try:
+            path = archive.lookup(pid)
+            if path is not None:
+                st.caption(f"原始资料文件夹将保留：{path}")
+        except (OSError, ValueError, Timeout) as exc:
+            st.warning(f"无法读取原始资料文件夹位置：{exc}")
     confirmed = st.checkbox("确认删除此研究项目")
     if st.button("确认删除", type="primary", disabled=not confirmed):
         try:
@@ -2708,7 +2725,89 @@ def delete_shared_project(pid, state):
         except (ValueError, OSError, Timeout) as exc:
             st.error(str(exc))
         else:
+            if not shared_online():
+                try:
+                    archive.release(pid)
+                except (ValueError, OSError, Timeout) as exc:
+                    st.session_state["archive-release-warning"] = (
+                        f"研究项目已删除，原始资料已保留，但无法完全释放文件夹归属"
+                        f"{f'（{path}）' if path else ''}：{exc}。恢复访问后请检查 .project-id 标记。"
+                    )
             save_and_rerun("home")
+
+
+def archive_path_input(name, key):
+    path_key = key + "-path"
+    edited_key = key + "-edited"
+    if path_key not in st.session_state:
+        st.session_state[edited_key] = False
+    if not st.session_state.get(edited_key):
+        st.session_state[path_key] = archive.default_path(name)
+    value = st.text_input("原始资料文件夹路径", key=path_key,
+                          on_change=st.session_state.update, kwargs={edited_key: True})
+    try:
+        path = archive.validate_path(value)
+        if path.is_dir() and any(path.iterdir()):
+            st.caption("将在其中建立分类子文件夹，原有文件不动")
+    except (OSError, ValueError):
+        pass
+    return value
+
+
+def archive_panel(pid, state):
+    with st.expander("原始资料分类文件夹"):
+        try:
+            folder = archive.lookup(pid)
+            if folder is None:
+                path = archive_path_input(state["name"], "archive-setup-" + pid)
+                if st.button("建立资料文件夹", key="archive-create-" + pid):
+                    with archive.bind(pid, path):
+                        pass
+                    st.rerun()
+                return
+            archive.check_folder(pid, folder)
+        except (OSError, ValueError, Timeout) as exc:
+            st.error(f"原始资料文件夹不可用：{exc}")
+            return
+        st.caption(f"文件保存在 {folder}；拖入文件仅用于归档，不会进入资料库。超过 200 MB 的文件请打开文件夹后复制。")
+        if st.button("打开文件夹", key="archive-open-" + pid):
+            try:
+                os.startfile(folder)
+            except OSError as exc:
+                st.error(f"无法打开文件夹：{exc}")
+        for index, (category, extensions) in enumerate(archive.CATEGORIES.items()):
+            st.subheader(category)
+            if extensions:
+                upload_key = f"archive-box-{pid}-{index}"
+                with st.container(key=upload_key):
+                    uploads = st.file_uploader(
+                        f"拖入{category}文件（单个不超过 200 MB）", accept_multiple_files=True,
+                        key=f"archive-upload-{pid}-{category}")
+                    localize_uploader(upload_key, archive.MAX_BYTES)
+                seen = st.session_state.setdefault(f"archive-seen-{pid}-{category}", set())
+                for upload in uploads:
+                    if upload.file_id in seen:
+                        continue
+                    try:
+                        archive.save_file(folder, category, upload.name, upload.getvalue())
+                    except (OSError, ValueError) as exc:
+                        st.error(f"{upload.name}：{exc}")
+                    seen.add(upload.file_id)
+            else:
+                with st.form("archive-links-" + pid, clear_on_submit=True):
+                    links = st.text_area("粘贴网址，每行一个")
+                    if st.form_submit_button("添加网址"):
+                        try:
+                            count = archive.add_links(folder, links)
+                            st.success(f"已添加 {count} 个网址")
+                        except (OSError, ValueError) as exc:
+                            st.error(str(exc))
+            try:
+                entries = sorted(path.name for path in (folder / category).iterdir() if path.is_file())
+            except OSError as exc:
+                st.error(f"无法读取{category}文件夹：{exc}")
+            else:
+                st.caption("、".join(entries) if entries else "暂无文件")
 
 
 def shared_project_page(pid):
@@ -2729,6 +2828,8 @@ def shared_project_page(pid):
         project_menu(pid, state, key="project-menu-" + pid)
     st.header(state["name"], anchor=False)
     st.text(state["objective"])
+    if not shared_online():
+        archive_panel(pid, state)
     project_connection(folder, state)
 
     steps = ("相关信息", "信息综合", "情报分析")

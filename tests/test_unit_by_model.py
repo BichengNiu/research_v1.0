@@ -332,6 +332,8 @@ class Disclosure(unittest.TestCase):
 
 class ExtractionPage(unittest.TestCase):
     def setUp(self):
+        scratch = self.enterContext(TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"RESEARCH_ARCHIVE_DIR": scratch}))
         self.enterContext(patch.object(collaboration_mod, "run", side_effect=fixture_collaboration))
 
     def test_incomplete_ambiguous_number_is_not_silently_published(self):

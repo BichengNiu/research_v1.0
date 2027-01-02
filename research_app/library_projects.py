@@ -16,10 +16,12 @@ from research_core import validate
 from research_core import selection
 
 
-def create(root, name, objective, *, provider="chatgpt", ai_settings=None):
+def create(root, name, objective, *, provider="chatgpt", ai_settings=None, project_id=None):
     if not common.nonempty(name) or not common.nonempty(objective):
         raise ValueError("请填写项目名称和研究问题")
-    project_id = uuid4().hex
+    project_id = project_id or uuid4().hex
+    if not projects_mod.UUID.fullmatch(project_id):
+        raise ValueError("无效的项目 ID")
     with closing(storage.open_library(Path(root) / "research.db")) as db, storage.transaction(db):
         db.execute("INSERT INTO projects VALUES (?,?,?)", (project_id, name.strip(), objective.strip()))
         save_state(db,project_id,dict(name=name.strip(),objective=objective.strip(),phase="new",revision=0,calls_total=0,
