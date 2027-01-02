@@ -27,6 +27,21 @@ from selection_fixture import select as select_fixture
 
 
 class CumulativeCalls(unittest.TestCase):
+    def test_progress_accumulates_each_category_across_attempts(self):
+        state = dict(calls_total=4, model_calls=3, model_call_counts={"repair": 2},
+                     empty_repair_responses=1, skipped_repairs={"invalid": 2}, reused_steps=3)
+        progress = jobs_mod.JobProgress()
+        progress.record(category="repair")
+        progress.record(category="outline")
+        progress.record_empty_repair()
+        progress.record_skipped_repair("invalid")
+        progress.record_reuse()
+        jobs_mod.account_progress(state, progress)
+        self.assertEqual((state["model_calls"], state["calls_total"]), (5, 6))
+        self.assertEqual(state["model_call_counts"], {"repair": 3, "outline": 1})
+        self.assertEqual((state["empty_repair_responses"], state["skipped_repairs"], state["reused_steps"]),
+                         (2, {"invalid": 3}, 4))
+
     def test_new_project_defaults_and_explicit_choices_are_stored(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)
@@ -324,6 +339,37 @@ class SharedProjects(unittest.TestCase):
         self.assertEqual(back["phase"], "new")
         self.assertFalse(set(jobs_mod.ERROR_FIELDS) & back.keys())
 
+    def test_interrupted_synthesis_reuses_saved_reply_through_execute_job(self):
+        run, _ = projects.select(self.root, self.project, {"query": "预计"}, "确认", self.model)
+        state = projects.read_state(self.db, self.project)
+        queued = projects.queue_job(self.root, self.project, state["revision"], "synthesis_queued",
+                                    synth_run="resume", retrieve_run=run)
+        requests = []
+        attempts = []
+        def transport(prompt, payload, **kwargs):
+            requests.append(prompt)
+            return {"answer": "saved"}
+        def job(folder, state, generate):
+            self.assertEqual(generate("Plan one coherent outline", {}), {"answer": "saved"})
+            attempts.append(1)
+            if len(attempts) == 1:
+                raise KeyboardInterrupt
+            state["phase"] = "draft_review"
+        with patch.dict(jobs_mod.JOBS, {"synthesis_queued": job}):
+            progress = jobs_mod.JobProgress()
+            generate = progress.counted(transport, phase="synthesis_queued")
+            with self.assertRaises(KeyboardInterrupt):
+                projects.execute_job(self.root, self.project, queued["revision"], generate=generate, progress=progress)
+            progress = jobs_mod.JobProgress()
+            generate = progress.counted(transport, phase="synthesis_queued")
+            done = projects.execute_job(self.root, self.project, queued["revision"], generate=generate, progress=progress)
+        self.assertEqual(requests, ["Plan one coherent outline"])
+        self.assertEqual(progress.reused, 1)
+        self.assertEqual((done["model_calls"], done["model_call_counts"], done["reused_steps"]),
+                         (1, {"outline": 1}, 1))
+        self.assertEqual(self.db.execute("SELECT count(*) FROM project_files WHERE project_id=? AND path LIKE ?",
+                                         (self.project, "checkpoints/resume/responses/%")).fetchone()[0], 1)
+
     def test_calls_of_a_killed_attempt_stay_counted(self):
         run, verified = projects.select(self.root, self.project, {"query": "预计"}, "确认", self.model)
         state = projects.read_state(self.db, self.project)
@@ -353,6 +399,38 @@ class SharedProjects(unittest.TestCase):
         self.assertEqual(done["model_calls"], 3)
         self.assertEqual(done["calls_total"], state["calls_total"] + 3)
         self.assertFalse((projects.folder_for(self.root, self.project) / jobs_mod.CALL_LEDGER).exists())
+
+    def test_blocked_reply_cache_is_captured_restored_and_retired(self):
+        run, _ = projects.select(self.root, self.project, {"query": "预计"}, "确认", self.model)
+        state = projects.read_state(self.db, self.project)
+        queued = projects.queue_job(self.root, self.project, state["revision"], "synthesis_queued",
+                                    synth_run="blocked-cache", retrieve_run=run)
+        progress = jobs_mod.JobProgress()
+        generate = progress.counted(lambda *a, **kw: {"answer": "saved"}, phase="synthesis_queued")
+        def job(folder, state, generate):
+            generate("Plan one coherent outline", {})
+            raise ValueError("interrupted")
+        with patch.dict(jobs_mod.JOBS, {"synthesis_queued": job}):
+            blocked = projects.execute_job(self.root, self.project, queued["revision"],
+                                           generate=generate, progress=progress)
+        self.assertEqual((blocked["model_call_counts"], blocked["reused_steps"]), ({"outline": 1}, 0))
+        path, digest = self.db.execute("SELECT path,hash FROM project_files WHERE project_id=? AND path LIKE ?",
+                                       (self.project, "checkpoints/blocked-cache/responses/%")).fetchone()
+        folder = projects.folder_for(self.root, self.project)
+        (folder / path).unlink()
+        projects.restore_project(self.root, self.project)
+        self.assertTrue((folder / path).is_file())
+        with self.assertRaisesRegex(ValueError, "待处理"):
+            library_transfer.export_package(self.root)
+        resumed = projects.queue_job(self.root, self.project, blocked["revision"], "synthesis_queued")
+        progress = jobs_mod.JobProgress()
+        generate = progress.counted(lambda *a, **kw: self.fail("cached request was resent"), phase="synthesis_queued")
+        with patch.dict(jobs_mod.JOBS, {"synthesis_queued": job}):
+            blocked = projects.execute_job(self.root, self.project, resumed["revision"],
+                                           generate=generate, progress=progress)
+        self.assertEqual((blocked["model_call_counts"], blocked["reused_steps"]), ({"outline": 1}, 1))
+        projects.delete(self.root, self.project, blocked["revision"])
+        self.assertFalse((self.root / library_artifacts.object_path(digest)).exists())
 
     def test_draft_and_publication_persist_only_changed_run_files(self):
         run,verified = projects.select(self.root,self.project,{"query":"预计"},"确认",self.model)
