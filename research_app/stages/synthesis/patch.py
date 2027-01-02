@@ -9,7 +9,6 @@ from research_core.common import nonempty
 from research_core.document.attribution import MAGNITUDE, scaled_amounts
 from research_core.document.calculation import calculate
 from research_core.document.compose import balanced_paragraphs
-from research_core.document.syntax import CELL_SEPARATOR
 from research_core.document.validate import unit_statement
 from research_core.validate import numeric_spans
 from research_app.stages.synthesis import collaboration
@@ -92,14 +91,6 @@ def claim_errors(block, evidence, zh):
 def failing_claims(block, evidence, zh):
     """Claims that fail the existing per-claim compilation on their own (a program check, no judgment)."""
     return list(claim_errors(block, evidence, zh))
-
-
-def sentence_text(block, sentence):
-    """Everything a sentence prints: a table row with its column headers, or a claim, with its note."""
-    if sentence is block:
-        return str(block["note"])
-    parts = ([*block.get("headers", ()), *sentence["cells"]] if "cells" in sentence else [sentence.get("text")])
-    return CELL_SEPARATOR.join(str(part) for part in (*parts, sentence.get("note")) if part)
 
 
 def without_covers(value):
