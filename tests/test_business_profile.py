@@ -177,19 +177,18 @@ class BusinessProfile(unittest.TestCase):
         omitted = "The UAE reported higher oil output."
         def respond(prompt, data):
             result = fixture.extraction(prompt, data)
-            if "extraction pass" in prompt:
+            if prompt.startswith("Extract"):
                 if omit:
-                    result["evidence"] = [row for row in result["evidence"] if row["quote"] != omitted]
+                    result["evidence"] = [row for row in result["evidence"] if row["claim"] != omitted]
             elif omit:
-                item = next(row for row in fixture.extraction("extraction pass",
-                    {"target": data["chunks"], "adjacent": data["adjacent"]})["evidence"] if row["quote"] == omitted)
-                cid = item.pop("chunk_id")
-                result["reviews"][cid]["add"] = [item]
+                key, = [key for key in data["target"] if atom_fixture.block_text(data, key) == omitted]
+                review, = [row for row in result["reviews"] if row["block"] == key]
+                review["edits"].append(dict(op="add", atom=fixture.atom(data, key)))
             return result
         transport = SimulatedModel(respond)
         start = perf_counter()
         with patch.object(retrieve, "load_plan", wraps=retrieve.load_plan) as load_plan:
-            batches_mod.retrieve_job(folder, state, calls_mod.bounded(transport))
+            atom_fixture.retrieve_with_model(folder, state, transport)
         self.assertEqual(load_plan.call_count, 1)  # finish checks the frozen plan; each submit reuses it.
         elapsed = perf_counter() - start
         _, audit, atoms, _ = retrieve.read_publication(folder, "catalog")
@@ -212,7 +211,7 @@ class BusinessProfile(unittest.TestCase):
         _, _, repaired = self.catalog(omit=True)
         self.assertEqual(set(atoms), set(repaired))
         state["retrieve_run"] = "catalog-reuse"
-        timed("atom_catalog_reuse", lambda: batches_mod.retrieve_job(folder, state,
+        timed("atom_catalog_reuse", lambda: atom_fixture.retrieve_with_model(folder, state,
               lambda *_: self.fail("Accepted catalog must not call AI")), model_calls=0)
         self.assertEqual(retrieve.read_publication(folder, "catalog-reuse")[2], atoms)
 
@@ -301,12 +300,11 @@ class BusinessProfile(unittest.TestCase):
                     return peer(prompt, data)
                 return fixture.extraction(prompt, data)
             transport = SimulatedModel(respond)
-            generate = calls_mod.bounded(transport)
             start = perf_counter()
             state = projects_mod.read_project(folder)
             state.update(retrieve_run="profile", feedback=[], correct=[])
             with patch.dict(os.environ, {"RESEARCH_RETRIEVAL_WORKERS": str(workers)}):
-                batches_mod.retrieve_job(folder, state, generate)
+                atom_fixture.retrieve_with_model(folder, state, transport)
             _, audit, atoms, _ = retrieve.read_publication(folder, "profile")
             elapsed = perf_counter() - start
             self.assertEqual(audit["status"], "provisional")
@@ -461,7 +459,7 @@ class BusinessProfile(unittest.TestCase):
         document = ingest.parse_document("\n".join(lines).encode(), "sources/reference.txt")
         chunks = document["chunks"]
         target = chunks[-1]["chunk_id"]
-        with patch.object(contracts_mod, "ATOM_OUTPUT_TOKENS", 1400):
+        with patch.object(contracts_mod, "COMPACT_ATOM_OUTPUT_LIMIT", 1400):
             group, adjacent = next((group, adjacent) for _, _, group, adjacent in batches_mod.batch_context(chunks)
                                    if any(row["chunk_id"] == target for row in group))
         visible = {row["chunk_id"] for row in group + adjacent}
@@ -519,7 +517,7 @@ class BusinessProfile(unittest.TestCase):
                     return {"reviews": result}
 
                 model = SimulatedModel(respond, delay=.1)
-                with patch.multiple(contracts_mod, ATOM_INPUT_BYTES=limits[0], ATOM_OUTPUT_TOKENS=limits[1]):
+                with patch.multiple(contracts_mod, ATOM_INPUT_BYTES=limits[0], COMPACT_ATOM_OUTPUT_LIMIT=limits[1]):
                     batches = len(list(batches_mod.batch_context(document["chunks"])))
                     start = perf_counter()
                     bundle = atom_fixture.extract_bundle(document, job, [], folder / "checkpoints",
@@ -541,7 +539,7 @@ class BusinessProfile(unittest.TestCase):
                 return batches, model.calls, model.bytes, elapsed
 
         baseline = trial((contracts_mod.ATOM_INPUT_BYTES, 2200))
-        optimized = trial((contracts_mod.ATOM_INPUT_BYTES, contracts_mod.ATOM_OUTPUT_TOKENS))
+        optimized = trial((contracts_mod.ATOM_INPUT_BYTES, contracts_mod.COMPACT_ATOM_OUTPUT_LIMIT))
         self.assertLess(optimized[0], baseline[0])
         self.assertLess(optimized[2], baseline[2])
         metric("word_replay_comparison", optimized[3], baseline_batches=baseline[0],

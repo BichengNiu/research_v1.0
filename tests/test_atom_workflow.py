@@ -18,6 +18,7 @@ from research_app.stages.synthesis import collaboration as collaboration_mod
 from research_core import retrieve
 from research_core import validate
 from research_app.stages.extraction import batches as batches_mod, contracts as contracts_mod, passes as passes_mod, protocol as protocol_mod
+from research_app import host
 from research_app import projects as projects_mod
 from research_app import jobs as jobs_mod
 
@@ -72,6 +73,36 @@ def extract_bundle(document, job, feedback, checkpoint, generate, *, report_labe
                       lambda _, stage, **details: on_progress(stage, **details),
                       lambda _, bundle: result.append(bundle))
     return result[0]
+
+
+CLASS_CODES = {subtype: code for code, subtype in contracts_mod.COMPACT_SUBTYPES.items()}
+
+
+def retrieve_with_model(folder, state, reply):
+    """Retrieve through the production adapter; `reply(prompt, request)` stands for the model."""
+    generate = jobs_mod.job_generator(dict(provider="deepseek", phase="retrieve_queued",
+        ai_settings=projects_mod.resolve_ai_settings("deepseek")), "test-key")
+    with patch.object(host, "model", side_effect=lambda prompt, data, **_: reply(prompt, data)):
+        batches_mod.retrieve_job(folder, state, generate)
+
+
+def block_text(data, key):
+    return "".join(data["target"][key]["excerpts"].values())
+
+
+def block_numbers(data, key):
+    return {number: row for number, row in data.get("numbers", {}).items() if row["chunk_id"] == key}
+
+
+def wire_atom(source_id, claim, subtype, subjects=("oil",), anchors=(), **details):
+    return {"source_id": source_id, "claim": claim, "subjects": list(subjects), "class": CLASS_CODES[subtype],
+            "why": "Matches source wording", "relation_anchors": list(anchors),
+            "details": [{"field": field, "value": value} for field, value in details.items()]}
+
+
+def wire_reviews(data, reason="Compared the candidate with the source", edits=None):
+    return {"reviews": [dict(block=key, reason=reason, edits=list((edits or {}).get(key, [])))
+                        for key in data["target"]]}
 
 
 class AtomWorkflow(unittest.TestCase):
@@ -207,9 +238,9 @@ class AtomWorkflow(unittest.TestCase):
         ]
         chunks = [dict(chunk_id=str(i), location=f"paragraph/{i}", text=text, kind=kind)
                   for i, (kind, text) in enumerate(blocks)]
-        plan = list(batches_mod.batch_context(chunks, output_limit=contracts_mod.COMPACT_ATOM_OUTPUT_LIMIT, compact=True))
+        plan = list(batches_mod.batch_context(chunks, output_limit=contracts_mod.COMPACT_ATOM_OUTPUT_LIMIT))
         self.assertEqual([(start, end) for start, end, _, _ in plan], [(0, 7)])
-        limited = list(batches_mod.batch_context(chunks, output_limit=1500, compact=True))
+        limited = list(batches_mod.batch_context(chunks, output_limit=1500))
         self.assertGreater(len(limited), 1)
         self.assertEqual([row for _, _, group, _ in limited for row in group], chunks)
 
@@ -223,44 +254,46 @@ class AtomWorkflow(unittest.TestCase):
         with self.assertRaises(retrieve.RetrieveRulesChanged):
             retrieve.validate_plan(previous)
 
-    def extraction(self, instructions, payload):
-        self.assertNotIn("topic", payload)
-        if "extraction pass" not in instructions:
-            return {"reviews": {chunk["chunk_id"]: dict(
-                reason="Compared the candidate with the source", reject={}, add=[], numbers={})
-                for chunk in payload["chunks"]}}
+    def atom(self, data, key, **details):
+        """The model's atom for one target block of the Word fixture."""
+        quote = block_text(data, key)
+        source, = data["target"][key]["excerpts"]
+        subtype, subjects, anchors = "客观状态", ["oil"], []
+        values = dict(geography="UAE", indicator="output", reference_period="unknown")
+        if quote.endswith("4%"):
+            source, = block_numbers(data, key)
+            subtype = "变化数据"
+            excerpts = {text: ref for part in ("target", "context") for block in data[part].values()
+                        for ref, text in block["excerpts"].items()}
+            anchors = [excerpts[text] for text in ("Indicator | Year-over-year change",
+                                                   "Note: Growth excludes condensate.")]
+            values.update(unit="%", basis="Year over year; excludes condensate")
+        elif "tourism" in quote:
+            subtype, subjects, values["attribution"] = "趋势判断", ["tourism"], "The authors"
+        elif "quotas" in quote:
+            subtype, subjects, values["attribution"] = "原因解释", ["oil", "quotas"], "The authors"
+        return wire_atom(source, quote, subtype, subjects, anchors, **(values | details))
 
-        atoms = []
-        blocks = {chunk["text"]: chunk for chunk in payload["target"] + payload["adjacent"]}
-        for chunk in payload["target"]:
-            quote = chunk["text"]
-            if quote.startswith(("Indicator", "Note:")):
-                continue
-            primary, subtype = "事实事件", "客观状态"
-            attrs = {}
-            if quote.endswith("4%"):
-                primary, subtype = "事实数据", "变化数据"
-                attrs = dict(value="4", value_literal="4%", unit="%", basis="Year over year; excludes condensate",
-                             relation_anchors=[dict(chunk_id=blocks[text]["chunk_id"], quote=text, quote_start=0)
-                                               for text in ("Indicator | Year-over-year change",
-                                                            "Note: Growth excludes condensate.")])
-            elif "tourism" in quote:
-                primary, subtype = "观点判断", "趋势判断"
-                attrs = dict(attribution="The authors", subjects=["tourism"])
-            elif "quotas" in quote:
-                primary, subtype = "分析解释", "原因解释"
-                attrs = dict(attribution="The authors", subjects=["oil", "quotas"])
-            atom = dict(chunk_id=chunk["chunk_id"], quote=quote, quote_start=0, summary=quote,
-                        subjects=["oil"], geography="UAE", indicator="output", reference_period="unknown",
-                        value=None, unit=None, qualifier=None, basis=None, publication_date=None,
-                        original_institution=None, information_type=primary, information_subtype=subtype,
-                        classification_reason="Matches source wording", attribute_tags=[], relation_anchors=[])
-            atoms.append(dict(atom, **attrs))
-        return {"evidence": atoms, "reasons": {chunk["chunk_id"]: "Reviewed" for chunk in payload["target"]}}
+    def numeric_answer(self, data, **details):
+        """Answer a targeted numeric request for its one figure with that block's atom."""
+        number, = data["numbers"]
+        atom = self.atom(data, data["numbers"][number]["chunk_id"], **details)
+        del atom["source_id"]
+        return {"numbers": {number: atom}}
+
+    def extraction(self, prompt, data):
+        self.assertNotIn("topic", data)
+        if prompt.startswith("Adjudicate"):
+            return {"numbers": {}}
+        if prompt.startswith("Recheck"):
+            return wire_reviews(data)
+        return {"reasons": dict.fromkeys(data["target"], "Reviewed"),
+                "evidence": [self.atom(data, key) for key in data["target"]
+                             if not block_text(data, key).startswith(("Indicator", "Note:"))]}
 
     def run_catalog(self, folder, state, run, generate):
         state.update(retrieve_run=run, feedback=[], correct=[])
-        batches_mod.retrieve_job(folder, state, generate)
+        retrieve_with_model(folder, state, generate)
         self.assertEqual(state["catalog_run"], run)
         self.assertEqual(state["phase"], "evidence_review")
         return retrieve.read_publication(folder, run)
@@ -270,24 +303,13 @@ class AtomWorkflow(unittest.TestCase):
             folder = staged_project("alice", "Research", [("report.docx", word_document())], False)
             repair_targets = []
 
-            def generation(instructions, payload):
-                if "extraction pass" in instructions:
-                    result = self.extraction(instructions, payload)
-                    result["evidence"] = [row for row in result["evidence"] if row["value"] is None]
-                    return result
-                result = self.extraction(instructions, payload)
-                if not payload["validation_feedback"]:
-                    return result
-                repair_targets.extend(row["text"] for row in payload["chunks"])
-                original = self.extraction("extraction pass",
-                                           {"target": payload["chunks"], "adjacent": payload["adjacent"]})
-                item = original["evidence"][0]
-                cid = item.pop("chunk_id")
-                item.update(value="4%", unit="百分比")
-                result["reviews"][cid]["add"] = [item]
-                # Host recomputes coverage after the added atom anchors this number.
-                number_index = next(iter(payload["numeric_tokens"]))
-                result["reviews"][cid]["numbers"][number_index] = dict(decision="context_only", reason="Duplicate.")
+            def generation(prompt, data):
+                if prompt.startswith("Adjudicate"):
+                    repair_targets.extend(block_text(data, key) for key in data["target"])
+                    return self.numeric_answer(data, value="4%", unit="百分比")
+                result = self.extraction(prompt, data)
+                if prompt.startswith("Extract"):
+                    result["evidence"] = [row for row in result["evidence"] if not row["source_id"].startswith("n")]
                 return result
 
             _, audit, atoms, _ = self.run_catalog(folder, projects_mod.read_project(folder), "catalog", generation)
@@ -307,29 +329,22 @@ class AtomWorkflow(unittest.TestCase):
         # Live run: a reviewer excluded a repeated forecast as context_only "covered elsewhere".
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
             folder = staged_project("alice", "Research", [("report.docx", word_document())], False)
-            feedback = []
+            asked = []
 
-            def generation(instructions, payload):
-                result = self.extraction(instructions, payload)
-                if "extraction pass" in instructions:
-                    result["evidence"] = [row for row in result["evidence"] if row["value"] is None]
+            def generation(prompt, data):
+                if prompt.startswith("Adjudicate"):
+                    asked.append([row["token"] for row in data["numbers"].values()])
+                    return self.numeric_answer(data, value="4%", unit="百分比")
+                result = self.extraction(prompt, data)
+                if prompt.startswith("Extract"):
+                    result["evidence"] = [row for row in result["evidence"] if not row["source_id"].startswith("n")]
                     return result
-                number_index = next(iter(payload["numeric_tokens"]))
-                cid = payload["numeric_tokens"][number_index]["chunk_id"]
-                if not payload["validation_feedback"]:
-                    result["reviews"][cid]["numbers"][number_index] = dict(decision="context_only",
-                                                                           reason="Covered by another paragraph.")
-                    return result
-                feedback.append(json.dumps(payload["validation_feedback"], ensure_ascii=False))
-                original = self.extraction("extraction pass", {"target": payload["chunks"], "adjacent": payload["adjacent"]})
-                item = original["evidence"][0]
-                item.pop("chunk_id")
-                item.update(value="4%", unit="百分比")
-                result["reviews"][cid]["add"] = [item]
-                return result
+                (number, row), = data["numbers"].items()
+                return wire_reviews(data, edits={row["chunk_id"]: [dict(op="exclude_number", id=number,
+                    decision="context_only", reason="Covered by another paragraph.")]})
 
             _, audit, atoms, _ = self.run_catalog(folder, projects_mod.read_project(folder), "catalog", generation)
-            self.assertTrue(feedback and "表格数值" in feedback[0])
+            self.assertEqual(asked, [["4%"]])
             self.assertEqual([atom["value_literal"] for atom in atoms.values() if atom["value"]], ["4%"])
             self.assertEqual(audit["status"], "provisional")
 
@@ -337,7 +352,7 @@ class AtomWorkflow(unittest.TestCase):
         with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
             folder = staged_project("alice", "Research", [("report.docx", word_document())], False)
             state = projects_mod.read_project(folder)
-            extraction = Mock(side_effect=self.extraction, execution_identity=None)
+            extraction = Mock(side_effect=self.extraction)
             plan, audit, atoms, catalog_hash = self.run_catalog(folder, state, "catalog", extraction)
             self.assertNotIn("topics", plan)
             self.assertEqual((audit["metrics"]["submitted"], extraction.call_count, len(atoms)), (1, 2, 4))
@@ -443,14 +458,14 @@ class AtomWorkflow(unittest.TestCase):
             state.update(retrieve_run="targeted", correct=[plan["jobs"][0]["key"]],
                          feedback=[dict(source=target["source"], evidence=target["id"], note="Refine summary")])
             calls = []
-            def corrected(prompt, payload):
-                calls.append([row["chunk_id"] for row in payload.get("target", payload.get("chunks", []))])
-                result = self.extraction(prompt, payload)
+            def corrected(prompt, data):
+                calls.append([block_text(data, key) for key in data["target"]])
+                result = self.extraction(prompt, data)
                 for item in result.get("evidence", []):
-                    item["summary"] = "Tourism demand is expected to improve."
+                    item["claim"] = "Tourism demand is expected to improve."
                 return result
-            batches_mod.retrieve_job(folder, state, corrected)
-            self.assertEqual(calls, [[target["chunk_id"]], [target["chunk_id"]]])
+            retrieve_with_model(folder, state, corrected)
+            self.assertEqual(calls, [[target["quote"]], [target["quote"]]])
             revised = retrieve.read_publication(folder, "targeted")[2]
             self.assertEqual(len(revised), len(original))
             self.assertEqual({eid: row for eid,row in original.items() if eid != target["id"]},
@@ -468,11 +483,11 @@ class AtomWorkflow(unittest.TestCase):
             def corrected(instructions, payload):
                 response = self.extraction(instructions, payload)
                 for atom in response.get("evidence", []):
-                    if atom["value"] == "4":
-                        atom["summary"] = "The table reports a 4% increase in oil output."
+                    if atom["source_id"].startswith("n"):
+                        atom["claim"] = "The table reports a 4% increase in oil output."
                 return response
 
-            batches_mod.retrieve_job(folder, state, corrected)
+            retrieve_with_model(folder, state, corrected)
             _, corrected_audit, revised, _ = retrieve.read_publication(folder, "correction")
             self.assertEqual(corrected_audit["profiles"][0]["supersedes_record_checksum"], checksum)
             archive = folder / "library" / "atom-revisions" / (checksum.split(":")[1] + ".json")

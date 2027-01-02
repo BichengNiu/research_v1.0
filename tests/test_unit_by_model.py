@@ -8,11 +8,12 @@ from unittest.mock import patch
 
 from research_app import chatgpt, host, intake as intake_mod, jobs as jobs_mod, library_ingest, library_projects
 from research_app import library_transfer, projects as projects_mod, storage
-from research_app.stages.extraction import batches as batches_mod, passes, protocol
+from research_app.stages.extraction import batches as batches_mod, contracts, passes, protocol
 from research_app.stages.synthesis import collaboration as collaboration_mod
 from research_core import common, ingest, report, retrieve, selection, validate
 from research_core.document import attribution, coverage, review
-from test_atom_workflow import extract_bundle, fixture_collaboration, staged_project, word_document
+from test_atom_workflow import (block_numbers, block_text, extract_bundle, fixture_collaboration, retrieve_with_model,
+                                staged_project, wire_atom, wire_reviews, word_document)
 from test_shared_catalog_ui import UI_SECRET, run_inline
 from test_streamlit_workflow import intake_fixture
 from test_synthesize import candidate, model_draft, section_model
@@ -32,16 +33,22 @@ def claim(chunk, summary, **values):
 
 def fake_model(numbers, seen=None):
     """A first pass that extracts `numbers` by source text, and a reviewer that changes nothing."""
-    def generate(instructions, payload):
-        if "extraction pass" not in instructions:
+    def reply(prompt, data):
+        if not prompt.startswith("Extract"):
             if seen is not None:
-                seen.append(payload)
-            return {"reviews": {chunk["chunk_id"]: dict(reason="Checked", reject={}, add=[], numbers={})
-                                for chunk in payload["chunks"]}}
-        atoms = [claim(chunk, summary, **values)
-                 for chunk in payload["target"] for text, summary, values in numbers if text in chunk["text"]]
-        return {"evidence": atoms, "reasons": {chunk["chunk_id"]: "Reviewed" for chunk in payload["target"]}}
-    return generate
+                seen.append(data)
+            return {"numbers": {}} if prompt.startswith("Adjudicate") else wire_reviews(data, "Checked")
+        atoms = []
+        for key in data["target"]:
+            for text, summary, values in numbers:
+                if text in block_text(data, key):
+                    source = next(number for number, row in block_numbers(data, key).items()
+                                  if values["value_literal"] in row["token"])
+                    details = dict(values)
+                    details.pop("information_type", None)
+                    atoms.append(wire_atom(source, summary, details.pop("information_subtype", "变化数据"), **details))
+        return {"evidence": atoms, "reasons": dict.fromkeys(data["target"], "Reviewed")}
+    return reply
 
 
 GOOD = ("4%", "Output rose 4%", dict(value="4", value_literal="4%", unit="%", reference_period="2024"))
@@ -52,7 +59,7 @@ EXPORTS = ("barrels", "Exports were 5 million barrels",
 def extracted(folder, generate):
     state = projects_mod.read_project(folder)
     state.update(retrieve_run="catalog", feedback=[], correct=[])
-    batches_mod.retrieve_job(folder, state, generate)
+    retrieve_with_model(folder, state, generate)
     projects_mod.save(folder / "state.json", state)
     _, audit, atoms, _ = retrieve.read_publication(folder, "catalog")
     notes = [row for profile in audit["profiles"] for row in profile["coverage"].get("unresolved", [])]
@@ -185,12 +192,21 @@ class ExtractionKeepsAndLists(unittest.TestCase):
                             for row in notes), notes)
         self.assertGreaterEqual(len(seen), 3)
 
-    def test_missed_number_is_prompted_once_then_listed(self):
-        seen = []
-        audit, atoms, notes = self.run_text([GOOD], seen)
+    def test_missed_number_is_asked_until_the_attempt_limit_then_listed(self):
+        with TemporaryDirectory() as scratch, patch.dict(os.environ, {"RESEARCH_DATA_DIR": scratch}):
+            folder = staged_project("alice", "Research", [("report.txt", TEXT.encode())], False)
+            first, asked = fake_model([GOOD]), []
+
+            def generate(prompt, data):
+                if not prompt.startswith("Adjudicate"):
+                    return first(prompt, data)
+                asked.append([row["token"] for row in data["numbers"].values()])
+                return {"numbers": {}}
+
+            audit, atoms, notes = extracted(folder, generate)
         self.assertEqual([atom["summary"] for atom in atoms], ["Output rose 4%"])
         self.assertNotEqual(audit["status"], "blocked")
-        self.assertEqual(sum(bool(payload["validation_feedback"]) for payload in seen), 1)
+        self.assertEqual(asked, [["5"]] * contracts.ATOM_ATTEMPTS)
         self.assertTrue(any("未提取" in row["reason"] and "「5" in row["reason"] for row in notes), notes)
 
     def test_excluded_table_number_is_prompted_once_then_listed(self):
@@ -198,20 +214,22 @@ class ExtractionKeepsAndLists(unittest.TestCase):
             folder = staged_project("alice", "Research", [("report.docx", word_document())], False)
             seen = []
 
-            def generate(instructions, payload):
-                if "extraction pass" in instructions:
-                    return {"evidence": [], "reasons": {c["chunk_id"]: "None" for c in payload["target"]}}
-                seen.append(payload)
-                return {"reviews": {chunk["chunk_id"]: dict(
-                    reason="Checked", reject={}, add=[],
-                    numbers={index: dict(decision="context_only", reason="Covered elsewhere.")
-                             for index, token in payload["numeric_tokens"].items()
-                             if token["chunk_id"] == chunk["chunk_id"]}) for chunk in payload["chunks"]}}
+            def generate(prompt, data):
+                if prompt.startswith("Extract"):
+                    return {"evidence": [], "reasons": dict.fromkeys(data["target"], "None")}
+                seen.append(data)
+                if prompt.startswith("Adjudicate"):
+                    return {"numbers": {number: dict(decision="context_only", reason="Covered elsewhere.")
+                                        for number in data["numbers"]}}
+                return wire_reviews(data, "Checked", edits={key: [
+                    dict(op="exclude_number", id=number, decision="context_only", reason="Covered elsewhere.")
+                    for number in block_numbers(data, key)] for key in data["target"]})
 
             audit, atoms, notes = extracted(folder, generate)
             self.assertEqual(atoms, [])
             self.assertNotEqual(audit["status"], "blocked")
-            self.assertEqual(sum(bool(payload["validation_feedback"]) for payload in seen), 1)
+            self.assertEqual([[row["token"] for row in data["numbers"].values()] for data in seen if "numeric_only" in data],
+                             [["4%"]])
             self.assertTrue(any("表格数值" in row["reason"] and "4%" in row["reason"] for row in notes), notes)
 
 
@@ -350,14 +368,16 @@ class ExtractionPage(unittest.TestCase):
                 item = (text, 'X value', dict(value=literal, value_literal=literal, unit='unknown'))
                 first = fake_model([item])
                 reviews = []
-                def generator(prompt, payload):
-                    if 'extraction pass' in prompt:
-                        return first(prompt, payload)
-                    reviews.append(payload)
-                    return {'reviews': {chunk['chunk_id']: dict(reason='Checked', reject={}, add=[],
-                        numbers={key: dict(decision='metadata', reason='label')
-                                 for key, token in payload['numeric_tokens'].items()
-                                 if token['chunk_id'] == chunk['chunk_id']}) for chunk in payload['chunks']}}
+                def generator(prompt, data):
+                    if prompt.startswith('Extract'):
+                        return first(prompt, data)
+                    reviews.append(data)
+                    if prompt.startswith('Adjudicate'):
+                        return {'numbers': {number: dict(decision='metadata', reason='label')
+                                            for number in data['numbers']}}
+                    return wire_reviews(data, 'Checked', edits={key: [
+                        dict(op='exclude_number', id=number, decision='metadata', reason='label')
+                        for number in block_numbers(data, key)] for key in data['target']})
                 _, atoms, notes = extracted(folder, generator)
                 self.assertTrue(not atoms or any('202 100' in note['reason'] for note in notes),
                                 (atoms, notes))

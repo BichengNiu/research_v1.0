@@ -16,10 +16,9 @@ from research_core import analyze
 from research_core import selection
 from research_core import document
 from research_app.stages.synthesis import pipeline as pipeline_mod
-from research_app.stages.extraction import batches as batches_mod
 from research_app import projects as projects_mod
 from test_synthesize import retrieval, candidate, section_model, stubbed_run, TASK
-from test_atom_workflow import AtomWorkflow, word_document
+from test_atom_workflow import AtomWorkflow, retrieve_with_model, word_document
 from test_extraction_quality import confirmation_adapter, unparsed_layout_document
 from test_analyze import valid_candidate, CONTRACT, TASK_A
 from test_business_profile import SimulatedModel, timed, peer
@@ -608,7 +607,7 @@ class EndToEndLibrary(unittest.TestCase):
             self.assertEqual(duplicates, [])
             state = projects_mod.read_project(folder)
             state.update(retrieve_run="catalog", feedback=[], correct=[])
-            timed("shared_intake_extract", lambda: batches_mod.retrieve_job(folder, state, transport), transport)
+            timed("shared_intake_extract", lambda: retrieve_with_model(folder, state, transport), transport)
             self.assertEqual(state["phase"], "evidence_review")
             projects_mod.save(folder/"state.json", state)
             def no_model(*_):
@@ -623,7 +622,7 @@ class EndToEndLibrary(unittest.TestCase):
             copy, _ = initialize([("copy.docx", altered.getvalue())])
             state = projects_mod.read_project(copy)
             state.update(retrieve_run="catalog", feedback=[], correct=[])
-            batches_mod.retrieve_job(copy, state, transport)
+            retrieve_with_model(copy, state, transport)
             projects_mod.save(copy/"state.json", state)
             self.assertEqual(library_ingest.publish_batch(root, copy, no_model), 1)
             library_ingest.finish_batch(root, copy)
