@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from research_app import chatgpt, host, intake as intake_mod, jobs as jobs_mod, library_ingest, library_projects
 from research_app import library_transfer, projects as projects_mod, storage
-from research_app.stages.extraction import batches as batches_mod, contracts, passes, protocol
+from research_app.stages.extraction import contracts, passes, protocol
 from research_app.stages.synthesis import collaboration as collaboration_mod
 from research_core import common, ingest, report, retrieve, selection, validate
 from research_core.document import attribution, coverage, review
