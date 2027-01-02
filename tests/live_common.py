@@ -28,6 +28,7 @@ def data_dir(**environment):
     """A temporary RESEARCH_DATA_DIR (and any further environment); yields (scratch, library root)."""
     with TemporaryDirectory() as scratch:
         os.environ["RESEARCH_DATA_DIR"] = scratch
+        os.environ["RESEARCH_ARCHIVE_DIR"] = str(Path(scratch) / "archives")
         os.environ.update(environment)
         yield Path(scratch), Path(scratch) / "unified"
 

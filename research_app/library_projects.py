@@ -5,7 +5,7 @@ from pathlib import Path
 import shutil
 from uuid import uuid4
 
-from research_app import library_admin, library_artifacts, library_changes, search, storage
+from research_app import archive, library_admin, library_artifacts, library_changes, search, storage
 from research_app import jobs as jobs_mod
 from research_app import projects as projects_mod
 from research_core import common
@@ -16,10 +16,12 @@ from research_core import validate
 from research_core import selection
 
 
-def create(root, name, objective, *, provider="chatgpt", ai_settings=None):
+def create(root, name, objective, *, provider="chatgpt", ai_settings=None, project_id=None):
     if not common.nonempty(name) or not common.nonempty(objective):
         raise ValueError("请填写项目名称和研究问题")
-    project_id = uuid4().hex
+    project_id = project_id or uuid4().hex
+    if not projects_mod.UUID.fullmatch(project_id):
+        raise ValueError("无效的项目 ID")
     with closing(storage.open_library(Path(root) / "research.db")) as db, storage.transaction(db):
         db.execute("INSERT INTO projects VALUES (?,?,?)", (project_id, name.strip(), objective.strip()))
         save_state(db,project_id,dict(name=name.strip(),objective=objective.strip(),phase="new",revision=0,calls_total=0,
@@ -380,6 +382,8 @@ def delete(root, project_id, revision):
     folder = folder_for(root, project_id)
     folder.parent.mkdir(parents=True, exist_ok=True)
     with projects_mod.project_lock(folder, timeout=5), projects_mod.project_lock(folder, "credential", timeout=5):
+        if Path(root).resolve() == (projects_mod.data_root() / "unified").resolve():
+            archive.check_project_delete(folder)
         with closing(storage.open_library(Path(root) / "research.db")) as db, library_artifacts.transaction(db, root) as touched:
             if read_state(db, project_id)["revision"] != revision:
                 raise ValueError("项目已更新，请刷新后再删除。")

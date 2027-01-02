@@ -78,6 +78,7 @@ class SharedIntake(unittest.TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        self.enterContext(patch.dict("os.environ", {"RESEARCH_ARCHIVE_DIR": str(self.root / "archives")}))
         self.enterContext(patch.object(host, "model", return_value={"fields": {}}))
 
     def initialize(self, uploads):
