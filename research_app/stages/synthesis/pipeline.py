@@ -508,8 +508,8 @@ def global_audit(ctx, outline, sections, merged):
             if claim is not None and type(claim) is not int:
                 raise ValueError("全局问题的 claim 必须是整数句子序号或 null")
             if issue.get("block") is not None:
-                slots = patch_mod.claim_slots(sections[indices[0]]["draft"]["blocks"][block])
-                if claim is not None and (not slots or not 0 <= claim < len(slots)):
+                drafts = {index: section['draft'] for index, section in enumerate(sections)}
+                if patch_mod.sentence_at(drafts, (indices[0], block, claim)) is None:
                     issue["block"] = issue["claim"] = None
             if issue.get("type", "other") not in synthesis_contracts_mod.SEMANTIC_ISSUE_TYPES:
                 raise ValueError("全局问题类型无效")
@@ -517,12 +517,7 @@ def global_audit(ctx, outline, sections, merged):
                 other = issue.get('other')
                 drafts = {index: section['draft'] for index, section in enumerate(sections)}
                 first = (indices[0], issue.get('block'), issue.get('claim'))
-                if (not isinstance(other, dict) or set(other) != {'section', 'block', 'claim'}
-                        or any(type(other[key]) is not int for key in ('section', 'block'))
-                        or other['claim'] is not None and type(other['claim']) is not int
-                        or patch_mod.sentence_at(drafts, first) is None
-                        or patch_mod.sentence_at(drafts, (other['section'], other['block'], other['claim'])) is None
-                        or first == (other['section'], other['block'], other['claim'])):
+                if not patch_mod.distinct_locations(drafts, first, other):
                     raise ValueError('重复意见必须提供两处不同的有效原文位置')
             if (not isinstance(issue.get("evidence_ids", []), list)
                     or any(eid not in evidence for eid in issue.get("evidence_ids", []))
