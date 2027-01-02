@@ -64,6 +64,23 @@ def lookup(project_id):
     return validate_path(mapping.read_text(encoding="utf-8"))
 
 
+def check_project_delete(folder):
+    """Keep old archive bindings out of a project directory before deleting it."""
+    directory = projects.data_root() / "archive-paths"
+    if not directory.exists():
+        return
+    folder = folder.resolve()
+    for mapping in directory.iterdir():
+        if mapping.suffix != ".txt":
+            continue
+        path = Path(mapping.read_text(encoding="utf-8"))
+        if not path.is_absolute():
+            raise ValueError("原始资料文件夹映射不是绝对路径，无法安全删除项目。")
+        path = Path(os.path.abspath(path))
+        if path.is_relative_to(folder):
+            raise ValueError(f"原始资料位于项目工作目录内（{path}），请先移出原始资料再删除项目。")
+
+
 def release(project_id):
     """Release ownership after project deletion without touching archived files."""
     mapping = mapping_path(project_id)
@@ -93,6 +110,8 @@ def bind(project_id, value):
     """Bind a local path; roll back only items created by this operation on failure."""
     mapping = mapping_path(project_id)
     path = validate_path(value)
+    if path.is_relative_to(projects.data_root()):
+        raise ValueError("原始资料文件夹不能位于应用数据目录内，请选择其他位置。")
     mapping.parent.mkdir(parents=True, exist_ok=True)
     created = []
     marker_created = False

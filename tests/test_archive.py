@@ -54,6 +54,16 @@ class ArchiveTests(unittest.TestCase):
         self.assertFalse((path / archive.MARKER).exists())
         self.assertIsNone(archive.lookup(self.pid))
 
+    def test_rejects_application_data_and_project_directories(self):
+        data = Path(self.tmp.name) / 'data'
+        project_folder = data / 'unified' / 'projects' / self.pid
+        for path in (data, project_folder, project_folder / 'originals', data / 'unified' / '.intake' / 'batch'):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, '应用数据目录'):
+                with archive.bind(self.pid, str(path)):
+                    pass
+            self.assertIsNone(archive.lookup(self.pid))
+        self.assertFalse(project_folder.exists())
+
     @unittest.skipUnless(os.name == 'nt', 'Windows drive types')
     def test_rejects_mapped_network_drive(self):
         with patch.object(archive.ctypes.windll.kernel32, 'GetDriveTypeW', return_value=4):
@@ -337,6 +347,74 @@ class ArchiveTests(unittest.TestCase):
             self.assertIsNone(archive.lookup(pid))
             with closing(storage.open_library(data / 'unified' / 'research.db')) as db:
                 self.assertNotIn(pid, [row['id'] for row in library_projects.list_projects(db)])
+
+    def test_deletion_protects_legacy_archive_in_project_folder(self):
+        data = Path(self.tmp.name) / 'data'
+        with patch.dict(os.environ, {'RESEARCH_DATA_DIR': str(data), 'RESEARCH_LOCAL_DEV': '1'}), \
+                patch('research_app.chatgpt.check_login', return_value=('fixture', {})), \
+                patch('research_app.claude.check_login', return_value=('fixture', {})):
+            pid = library_projects.create(data / 'unified', 'project', 'question')
+            folder = library_projects.folder_for(data / 'unified', pid) / 'originals'
+            (folder / '文字').mkdir(parents=True)
+            original = folder / '文字' / 'original.txt'
+            original.write_text('keep', encoding='utf-8')
+            (folder / archive.MARKER).write_text(pid, encoding='utf-8')
+            mapping = archive.mapping_path(pid)
+            mapping.parent.mkdir(parents=True, exist_ok=True)
+            mapping.write_text(str(folder), encoding='utf-8')
+            ui = AppTest.from_file(str(Path(__file__).resolve().parents[1] / 'streamlit_app.py')).run()
+            ui.button(key='shared-delete-' + pid).click().run()
+            ui.checkbox[0].check().run()
+            next(b for b in ui.button if b.label == '确认删除').click().run()
+            self.assertFalse(ui.exception)
+            self.assertTrue(any('请先移出原始资料' in item.value for item in ui.error))
+            self.assertEqual(original.read_text(encoding='utf-8'), 'keep')
+            from contextlib import closing
+            from research_app import storage
+            with closing(storage.open_library(data / 'unified' / 'research.db')) as db:
+                self.assertEqual(library_projects.project(db, pid)['name'], 'project')
+
+    def test_deletion_protects_another_projects_legacy_archive(self):
+        data = Path(self.tmp.name) / 'data'
+        victim = library_projects.folder_for(data / 'unified', 'b' * 32)
+        folder = victim / 'originals'
+        folder.mkdir(parents=True)
+        original = folder / 'source.txt'
+        original.write_text('keep', encoding='utf-8')
+        mapping = archive.mapping_path(self.pid)
+        mapping.parent.mkdir(parents=True, exist_ok=True)
+        mapping.write_text(str(folder), encoding='utf-8')
+        with self.assertRaisesRegex(ValueError, '请先移出原始资料'):
+            archive.check_project_delete(victim)
+        self.assertEqual(original.read_text(encoding='utf-8'), 'keep')
+
+    def test_deletion_does_not_ignore_unreadable_mapping_directory(self):
+        mappings = archive.mapping_path(self.pid).parent
+        mappings.mkdir(parents=True)
+        original = Path.iterdir
+        def blocked(path):
+            if path == mappings:
+                raise PermissionError('unavailable')
+            return original(path)
+        with patch.object(Path, 'iterdir', blocked), self.assertRaises(PermissionError):
+            archive.check_project_delete(Path(self.tmp.name) / 'project')
+
+    def test_folder_opener_disabled_on_non_windows(self):
+        import sys
+        data = Path(self.tmp.name) / 'data'
+        with patch.dict(os.environ, {'RESEARCH_DATA_DIR': str(data), 'RESEARCH_LOCAL_DEV': '1'}), \
+                patch('research_app.chatgpt.check_login', return_value=('fixture', {})), \
+                patch('research_app.claude.check_login', return_value=('fixture', {})):
+            pid = library_projects.create(data / 'unified', 'project', 'question')
+            with archive.bind(pid, str(Path(self.tmp.name) / 'archive')):
+                pass
+            ui = AppTest.from_file(str(Path(__file__).resolve().parents[1] / 'streamlit_app.py'))
+            ui.session_state['route'] = 'shared-project/' + pid
+            with patch.object(sys, 'platform', 'linux'):
+                ui.run()
+            self.assertFalse(ui.exception)
+            self.assertTrue(ui.button(key='archive-open-' + pid).disabled)
+            self.assertTrue(any('当前系统不支持' in item.value for item in ui.caption))
 
     def test_release_does_not_remove_another_projects_marker(self):
         folder = self.create_archive()

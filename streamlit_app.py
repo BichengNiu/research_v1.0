@@ -2770,11 +2770,13 @@ def archive_panel(pid, state):
             st.error(f"原始资料文件夹不可用：{exc}")
             return
         st.caption(f"文件保存在 {folder}；拖入文件仅用于归档，不会进入资料库。超过 200 MB 的文件请打开文件夹后复制。")
-        if st.button("打开文件夹", key="archive-open-" + pid):
+        if st.button("打开文件夹", key="archive-open-" + pid, disabled=sys.platform != "win32"):
             try:
                 os.startfile(folder)
             except OSError as exc:
                 st.error(f"无法打开文件夹：{exc}")
+        if sys.platform != "win32":
+            st.caption("当前系统不支持从应用打开文件夹，请使用上方路径自行打开。")
         for index, (category, extensions) in enumerate(archive.CATEGORIES.items()):
             st.subheader(category)
             if extensions:

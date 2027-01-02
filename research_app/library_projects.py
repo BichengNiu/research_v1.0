@@ -5,7 +5,7 @@ from pathlib import Path
 import shutil
 from uuid import uuid4
 
-from research_app import library_admin, library_artifacts, library_changes, search, storage
+from research_app import archive, library_admin, library_artifacts, library_changes, search, storage
 from research_app import jobs as jobs_mod
 from research_app import projects as projects_mod
 from research_core import common
@@ -382,6 +382,8 @@ def delete(root, project_id, revision):
     folder = folder_for(root, project_id)
     folder.parent.mkdir(parents=True, exist_ok=True)
     with projects_mod.project_lock(folder, timeout=5), projects_mod.project_lock(folder, "credential", timeout=5):
+        if Path(root).resolve() == (projects_mod.data_root() / "unified").resolve():
+            archive.check_project_delete(folder)
         with closing(storage.open_library(Path(root) / "research.db")) as db, library_artifacts.transaction(db, root) as touched:
             if read_state(db, project_id)["revision"] != revision:
                 raise ValueError("项目已更新，请刷新后再删除。")
