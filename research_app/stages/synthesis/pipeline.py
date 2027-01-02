@@ -18,6 +18,7 @@ from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, plan as plan_mod, draft as draft_mod
 from research_app.stages.synthesis import patch as patch_mod, repair as repair_mod, review as review_mod
 from research_app.stages.synthesis import deduplicate as deduplicate_mod
+from research_app.stages.synthesis import section as section_mod
 from research_app.stages.synthesis import wire as wire_mod
 
 
@@ -56,7 +57,7 @@ def build_section(item, generate, prior=None, *, ctx, outline, revision):
     section_payload = {key: payload[key] for key in ("task", "scope")}
     section_payload.update(evidence=subset, feedback=[], section=section["title"],
                            outline=list(dict.fromkeys(row["title"] for row in outline["sections"])))
-    if necessary := context_mod.source_necessary_context(evidence, subset):
+    if necessary := section_mod.source_necessary_context(evidence, subset):
         section_payload['necessary_source_context'] = necessary
     if prior:
         section_payload.update(prior_headings=prior["headings"],
@@ -90,7 +91,7 @@ def build_section(item, generate, prior=None, *, ctx, outline, revision):
         prior_result = previous_section(index, previous_large=previous_large, previous_receipt=previous_receipt)
         cited = {eid for block in prior_result["draft"]["blocks"] for eid in draft_mod.block_evidence(block)}
         borrowed = set(prior_result.get("borrowed_evidence", ())) \
-            & context_mod.source_necessary_evidence(evidence, subset).keys()
+            & section_mod.source_necessary_evidence(evidence, subset).keys()
         rewrite = bool(cited - subset.keys() - borrowed)
     if rewrite:
         previous = previous_section(index, previous_large=previous_large, previous_receipt=previous_receipt)["draft"]
@@ -136,7 +137,7 @@ def build_section(item, generate, prior=None, *, ctx, outline, revision):
         result = dict(candidate=candidate, draft=draft)
     if cached or inherited:
         borrowed = set(result.get('borrowed_evidence', ()))
-        permitted = context_mod.source_necessary_evidence(evidence, subset)
+        permitted = section_mod.source_necessary_evidence(evidence, subset)
         if borrowed - permitted.keys():
             raise ValueError('已保存分节借用的证据不属于同源必要上下文')
         subset.update({eid: permitted[eid] for eid in borrowed})
@@ -180,28 +181,6 @@ def merged_validation(ctx, candidate_sections, outline):
     except ValueError as exc:
         raise draft_mod.locate_defect(exc, draft, task) from exc
     return draft, dispositions, mapping, summaries, body, markdown
-
-
-def revalidated(ctx, draft, section, *, title):
-    """Validate a repaired section draft against its own evidence and return it as a section record.
-
-    The repair must keep the important evidence the section's accepted body includes.
-    """
-    part = section["draft"]
-    subset = {eid: ctx.evidence[eid] for eid in section["candidate"]["dispositions"]}
-    permitted = context_mod.source_necessary_evidence(ctx.evidence, subset)
-    cited = {eid for block in draft['blocks'] for eid in draft_mod.block_evidence(block)}
-    foreign = cited - subset.keys()
-    if foreign - permitted.keys():
-        raise ValueError('分节修订引用超出同源必要证据')
-    subset.update({eid: permitted[eid] for eid in foreign})
-    candidate, markdown, normalized, _, _ = draft_mod.validate_draft(
-        draft, subset, ctx.task, ctx.books, section_title=title,
-        retained=context_mod.retained_evidence(section["candidate"]), importance=part.get("important_evidence"),
-        limitations=part.get("limitations", []), allow_open_omissions=True)
-    return dict(candidate=candidate, markdown=markdown, draft=normalized,
-                borrowed_evidence=sorted(set(section.get('borrowed_evidence', ())) | foreign))
-
 
 
 def merge_with_repairs(ctx, candidate_sections, outline, review_notes):
@@ -341,16 +320,8 @@ def generate_repair(index, *, ctx, issues, located, outline, sections):
     # returned, not raised, and handled in section order below exactly as a serial run would.
     section, title = sections[index], outline["sections"][index]["title"]
     subset = {eid: evidence[eid] for eid in section["candidate"]["dispositions"]}
-    permitted = context_mod.source_necessary_evidence(evidence, subset)
-    named = set()
-    for number in located[index]:
-        issue = issues[number]
-        block = issue.get('block')
-        if type(block) is int and 0 <= block < len(section['draft']['blocks']):
-            sources = {evidence[eid]['source'] for eid in draft_mod.block_evidence(section['draft']['blocks'][block])
-                       if eid in evidence}
-            named.update(eid for eid in issue.get('evidence_ids', [])
-                         if eid in permitted and permitted[eid]['source'] in sources)
+    permitted = section_mod.source_necessary_evidence(evidence, subset)
+    named = section_mod.located_block_evidence(evidence, permitted, section['draft'], issues, located[index])
     subset.update({eid: permitted[eid] for eid in named})
     context_ids = {eid for number in located[index] for eid in issues[number].get('evidence_ids', [])} - subset.keys()
     support_context = {eid: context_mod.synthesis_evidence_view(evidence[eid]) for eid in context_ids}
@@ -612,7 +583,7 @@ def verify_global_repairs(ctx, index, before, after, issues, numbers):
     payload = dict(task=ctx.task, issues=relevant, before=before["blocks"], after=after["blocks"],
                    evidence={eid: context_mod.synthesis_evidence_view(ctx.evidence[eid])
                              for eid in sorted(ids) if eid in ctx.evidence})
-    necessary = context_mod.source_necessary_evidence(ctx.evidence, payload['evidence'])
+    necessary = section_mod.source_necessary_evidence(ctx.evidence, payload['evidence'])
     if necessary:
         payload['necessary_source_evidence'] = {eid: context_mod.synthesis_evidence_view(row)
                                                 for eid, row in necessary.items()}
@@ -681,7 +652,7 @@ def apply_audit(ctx, outline, sections, merged, issues, review_notes):
             if isinstance(outcome, ValueError):
                 raise outcome
             repaired = outcome
-            updated = revalidated(ctx, repaired, section, title=title)
+            updated = section_mod.revalidated(ctx, repaired, section, title=title)
             diagnostic_section = None
             if updated["draft"]["blocks"] != part["blocks"]:
                 trial = list(sections)

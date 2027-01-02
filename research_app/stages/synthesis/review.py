@@ -6,6 +6,7 @@ from research_app import calls, host
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, draft as draft_mod
 from research_app.stages.synthesis import patch as patch_mod
+from research_app.stages.synthesis import section as section_mod
 from research_app.stages.synthesis import wire as wire_mod
 
 def current_limitations(limitations, statements, generate, path, *, evidence=None, retained=(), task=None, sections=None):
@@ -191,7 +192,7 @@ def review_sections(ctx, sections):
         for index in group:
             own = {eid: evidence[eid] for eid in sections[index]["candidate"]["dispositions"]}
             owned[index] = set(own) - set(sections[index].get('borrowed_evidence', ()))
-            extra = context_mod.source_necessary_evidence(evidence, own)
+            extra = section_mod.source_necessary_evidence(evidence, own)
             necessary.update(extra)
             allowed[index] = set(own) | set(extra)
         unit_sections = [dict(index=index, title=sections[index]["draft"]["title"],
@@ -284,21 +285,8 @@ def review_sections(ctx, sections):
             if removed := [*current["draft"].get("duplicate_evidence", []),
                            *revised[index].get("duplicate_evidence", [])]:
                 candidate["duplicate_evidence"] = list(dict.fromkeys(removed))
-            section_evidence = {eid: evidence[eid] for eid in current["candidate"]["dispositions"]}
-            permitted = context_mod.source_necessary_evidence(evidence, section_evidence)
-            cited = {eid for block in candidate['blocks'] for eid in draft_mod.block_evidence(block)}
-            foreign = cited - section_evidence.keys()
-            if foreign - permitted.keys():
-                notes.append(collaboration.OPEN_PREFIX + f"「{current['draft']['title']}」复核引用超出同源必要证据，保留原稿。")
-                failed.add(index)
-                continue
-            section_evidence.update({eid: permitted[eid] for eid in foreign})
             try:
-                updated, markdown, normalized, _, _ = draft_mod.validate_draft(
-                    candidate, section_evidence, task, books, section_title=current["draft"]["title"],
-                    retained=context_mod.retained_evidence(current["candidate"]),
-                    importance=current["draft"].get("important_evidence"),
-                    limitations=current["draft"].get("limitations", []), allow_open_omissions=True)
+                updated = section_mod.revalidated(ctx, candidate, current, title=current['draft']['title'], review=True)
             except draft_mod.SynthesisDefect as exc:
                 # ReviewPatch only replaces sentences, so these block indices also
                 # identify the retained partition. Its compiled paragraph IDs may differ.
@@ -306,9 +294,11 @@ def review_sections(ctx, sections):
                              "保留原稿：" + exc.diagnostic(300, section=index))
                 failed.add(index)
                 continue
-            borrowed = set(current.get('borrowed_evidence', ())) | foreign
-            sections[index] = dict(candidate=updated, markdown=markdown, draft=normalized,
-                                   borrowed_evidence=sorted(borrowed))
+            if updated is None:
+                notes.append(collaboration.OPEN_PREFIX + f"「{current['draft']['title']}」复核引用超出同源必要证据，保留原稿。")
+                failed.add(index)
+                continue
+            sections[index] = updated
         # A rejected section keeps its draft, so the findings located in it stay open. Only a single-section unit
         # may leave a finding's section out.
         unresolved = dict(audit.get("open_issues", {}))

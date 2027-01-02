@@ -47,30 +47,6 @@ def restricted_context(payload, subset):
     return fields
 
 
-def source_necessary_context(evidence, subset):
-    """Same-source context and non-data statements filed under other sections: distinct original text, not citable."""
-    sources = {row['source'] for row in subset.values()}
-    held = {(row['source'], row['location'], row['quote']) for row in subset.values()}
-    rows = {}
-    for eid, row in evidence.items():
-        place = row['source'], row['location'], row['quote']
-        if (eid not in subset and row['source'] in sources and place not in held
-                and (row.get('relevance') == 'necessary_context'
-                     or row.get('relevance') == 'direct' and row.get('value') is None)):
-            rows.setdefault(place, {key: row[key] for key in ('source', 'report_label', 'location', 'quote')
-                                    if key in row})
-    return list(rows.values())
-
-
-def source_necessary_evidence(evidence, subset):
-    """Selected same-source context with its identity and original location intact."""
-    sources = {row['source'] for row in subset.values()}
-    return {eid: row for eid, row in evidence.items()
-            if eid not in subset and row['source'] in sources
-            and (row.get('relevance') == 'necessary_context'
-                 or row.get('relevance') == 'direct' and row.get('value') is None)}
-
-
 def source_paragraphs(evidence, locations=None):
     """Join the distinct selected quotes of each source paragraph in source order.
 

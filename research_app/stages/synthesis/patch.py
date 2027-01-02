@@ -13,6 +13,7 @@ from research_core.document.validate import unit_statement
 from research_core.validate import numeric_spans
 from research_app.stages.synthesis import collaboration
 from research_app.stages.synthesis import contracts as synthesis_contracts_mod, context as context_mod, draft as draft_mod
+from research_app.stages.synthesis import section as section_mod
 
 NOTE_RULE = ('A patch note replaces the sentence\'s note and "note": "" deletes it; an omitted note is kept only when '
              "the sentence's text and citations stay the same.")
@@ -516,8 +517,7 @@ class ReviewPatch:
                     raise ValueError('claim evidence IDs must be strings')
                 original_block = self.blocks(draft)[key]
                 group, position = claim_slots(original_block)[claim]
-                sources = {self.evidence[eid]['source'] for eid in group[position].get('evidence_ids', ())
-                           if eid in self.evidence}
+                sources = section_mod.original_cited_sources(self.evidence, group[position].get('evidence_ids', ()))
                 borrowed = set(row['evidence_ids']) - self.owned_evidence[key[0]]
                 if any(eid not in self.evidence or self.evidence[eid]['source'] not in sources for eid in borrowed):
                     raise ValueError('borrowed claim evidence must match an original cited source')
@@ -540,8 +540,7 @@ class ReviewPatch:
                         or any(not isinstance(eid, str) or eid not in self.citable(key[0]) for eid in refs)):
                     raise ValueError('note evidence must be citable in the located table section')
                 if self.owned_evidence is not None:
-                    sources = {self.evidence[eid]['source'] for eid in draft_mod.block_evidence(original)
-                               if eid in self.evidence}
+                    sources = section_mod.original_cited_sources(self.evidence, draft_mod.block_evidence(original))
                     if any(self.evidence[eid]['source'] not in sources
                            for eid in set(refs) - self.owned_evidence[key[0]]):
                         raise ValueError('borrowed note evidence must match a cited table source')
